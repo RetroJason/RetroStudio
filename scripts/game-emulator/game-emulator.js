@@ -2306,8 +2306,8 @@ class GameEmulator {
             await imageExt.initGpu(this._gpu);
           }
           const tileMapExt = this.extensionLoader?.getExtension('TileMap');
-          if (tileMapExt && typeof tileMapExt.setGpu === 'function') {
-            tileMapExt.setGpu(this._gpu);
+          if (tileMapExt && typeof tileMapExt.initGpu === 'function') {
+            await tileMapExt.initGpu(this._gpu);
           }
           const textboxExt = this.extensionLoader?.getExtension('TextBox');
           if (textboxExt) {

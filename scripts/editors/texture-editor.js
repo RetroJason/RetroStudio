@@ -754,34 +754,49 @@ class TextureEditor extends EditorBase {
     }
 
     try {
-      // Construct the full path to the source image
-      // The texture file is in the same directory as the source image
+      await this.ensurePreviewPalette();
+
       const texturePath = this.file?.path || this.path;
       const textureDirectory = texturePath.substring(0, texturePath.lastIndexOf('/'));
-      const sourceImagePath = `${textureDirectory}/${this.textureData.sourceImagePath}`;
-      
-      console.log('[TextureEditor] Loading source image from path:', sourceImagePath);
-      console.log('[TextureEditor] Texture directory:', textureDirectory);
-      console.log('[TextureEditor] Source image filename:', this.textureData.sourceImagePath);
-      
-      // Load the image file from storage
+      const referencedPath = String(this.textureData.sourceImagePath).replace(/\\/g, '/');
+      const candidates = [];
+      const addCandidate = (path) => {
+        const normalized = window.ProjectPaths?.normalizeStoragePath
+          ? window.ProjectPaths.normalizeStoragePath(path)
+          : String(path || '').replace(/\\/g, '/');
+        if (normalized && !candidates.includes(normalized)) candidates.push(normalized);
+      };
+
+      if (window.ProjectPaths?.rebaseManagedPath) {
+        addCandidate(window.ProjectPaths.rebaseManagedPath(referencedPath, texturePath));
+      }
+      addCandidate(referencedPath);
+      if (!referencedPath.includes('/') && textureDirectory) {
+        addCandidate(`${textureDirectory}/${referencedPath}`);
+      }
+
       const fileManager = window.serviceContainer?.get?.('fileManager') || window.fileManager;
       if (!fileManager) {
         console.error('[TextureEditor] FileManager not available');
         return;
       }
-      
-      // Remove the 'test/' prefix if it exists for storage path
-      const storageImagePath = sourceImagePath.replace(/^test\//, '');
-      console.log('[TextureEditor] Storage path for image:', storageImagePath);
-      
-      const imageFile = await fileManager.loadFile(storageImagePath);
-      if (!imageFile || !imageFile.fileContent) {
-        console.error('[TextureEditor] Failed to load source image file:', storageImagePath);
+
+      let imageFile = null;
+      let resolvedPath = null;
+      for (const candidate of candidates) {
+        imageFile = await fileManager.loadFile(candidate);
+        if (imageFile) {
+          resolvedPath = candidate;
+          break;
+        }
+      }
+      const sourceContent = imageFile?.content ?? imageFile?.fileContent;
+      if (!imageFile || sourceContent == null) {
+        console.error('[TextureEditor] Failed to load source image file. Tried:', candidates);
         return;
       }
-      
-      console.log('[TextureEditor] Source image file loaded:', imageFile.filename);
+
+      console.log('[TextureEditor] Source image file loaded:', resolvedPath);
       
       // Create image element and load the image data
       const img = new Image();
@@ -804,14 +819,18 @@ class TextureEditor extends EditorBase {
         console.error('[TextureEditor] Failed to load source image:', error);
       };
       
-      // Convert file content to data URL for the image
-      if (imageFile.binaryData || imageFile.fileContent.startsWith('data:')) {
-        img.src = imageFile.fileContent.startsWith('data:') ? 
-                   imageFile.fileContent : 
-                   `data:image/png;base64,${imageFile.fileContent}`;
+      if (sourceContent instanceof ArrayBuffer || ArrayBuffer.isView(sourceContent)) {
+        const bytes = sourceContent instanceof ArrayBuffer
+          ? sourceContent
+          : sourceContent.buffer.slice(
+              sourceContent.byteOffset,
+              sourceContent.byteOffset + sourceContent.byteLength
+            );
+        img.src = URL.createObjectURL(new Blob([bytes]));
+      } else if (typeof sourceContent === 'string' && /^(data:|blob:)/.test(sourceContent)) {
+        img.src = sourceContent;
       } else {
-        // Handle base64 content
-        img.src = `data:image/png;base64,${imageFile.fileContent}`;
+        img.src = `data:image/png;base64,${sourceContent}`;
       }
       
     } catch (error) {
@@ -2161,7 +2180,7 @@ class TextureEditor extends EditorBase {
     }
 
     // Auto-load default palette if available AND format is indexed
-    if (TextureData.isIndexedFormat(this.textureData.outputPixelFormat)) {
+    if (TextureData.isIndexedFormat(this.textureData.outputPixelFormat) && !this.currentPalette) {
       this.autoLoadDefaultPalette();
     } else {
       console.log('[TextureEditor] Skipping palette auto-load — format is not indexed:', this.textureData.outputPixelFormat);
@@ -2319,14 +2338,14 @@ class TextureEditor extends EditorBase {
         }
 
         if (loadResult.success) {
-          this.textureData.palette = palette;
-          this.updatePaletteDisplay();
+          this.currentPalette = palette;
+          this.textureData.palette = palette.getColors();
+          this.displayPalette(palette.getColors());
+          this.enableApplyButton();
           console.log(`[TextureEditor] Default palette loaded successfully: ${palette.colors.length} colors`);
           
           // Reprocess texture if we're in an indexed color mode
-          if (this.textureData.colorDepth <= 8) {
-            this.processTexture();
-          }
+          this.checkAndAutoGenerateTexture();
         } else {
           console.error(`[TextureEditor] Failed to load default palette: ${loadResult.error}`);
         }
@@ -2592,6 +2611,67 @@ class TextureEditor extends EditorBase {
     } catch (error) {
       console.error('[TextureEditor] Failed to parse content:', error);
     }
+  }
+
+  async ensurePreviewPalette() {
+    if (!TextureData.isIndexedFormat(this.textureData.outputPixelFormat)) {
+      return;
+    }
+
+    const palettePath = this.textureData.palettePath;
+    if (palettePath) {
+      try {
+        this.currentPalette = await this.loadPaletteReference(palettePath);
+      } catch (error) {
+        if (Array.isArray(this.textureData.palette) && this.textureData.palette.length > 0) {
+          console.warn(`[TextureEditor] ${error.message}; using embedded palette snapshot for preview`);
+          this.currentPalette = Palette.fromColors(this.textureData.palette, 'Embedded palette fallback');
+        } else {
+          throw error;
+        }
+      }
+    } else if (Array.isArray(this.textureData.palette) && this.textureData.palette.length > 0) {
+      this.currentPalette = Palette.fromColors(this.textureData.palette, 'Embedded palette');
+    } else {
+      throw new Error('Indexed texture requires a shared palette path or an embedded palette.');
+    }
+
+    this.displayPalette(this.currentPalette.getColors());
+    this.enableApplyButton();
+  }
+
+  async loadPaletteReference(palettePath) {
+    const fileManager = window.serviceContainer?.get?.('fileManager') || window.fileManager;
+    if (!fileManager) {
+      throw new Error('File manager is not available to load the shared palette.');
+    }
+
+    const texturePath = this.file?.path || this.path || '';
+    const referencedPath = String(palettePath).replace(/\\/g, '/');
+    const candidates = [];
+    const addCandidate = (candidate) => {
+      const normalized = window.ProjectPaths?.normalizeStoragePath
+        ? window.ProjectPaths.normalizeStoragePath(candidate)
+        : String(candidate || '').replace(/\\/g, '/');
+      if (normalized && !candidates.includes(normalized)) candidates.push(normalized);
+    };
+
+    if (window.ProjectPaths?.rebaseManagedPath) {
+      addCandidate(window.ProjectPaths.rebaseManagedPath(referencedPath, texturePath));
+    }
+    addCandidate(referencedPath);
+
+    for (const candidate of candidates) {
+      const record = await fileManager.loadFile(candidate);
+      const content = record?.content ?? record?.fileContent;
+      if (content == null) continue;
+      const palette = new Palette();
+      await palette.loadFromContent(content, candidate);
+      palette.name = candidate.split('/').pop();
+      if (palette.colors.length > 0) return palette;
+    }
+
+    throw new Error(`Shared palette not found: ${palettePath}`);
   }
 
   // Load texture data from .texture file

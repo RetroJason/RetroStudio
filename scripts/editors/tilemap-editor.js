@@ -19,8 +19,7 @@ class TilemapData {
       tileHeight:  options.map?.tileHeight  || 16,
       orientation: options.map?.orientation || 'orthogonal',
     };
-    // Only auto-create default layer if explicitly requested or if loading from options
-    this.layers   = options.layers   || (options.autoCreateDefaultLayer ? [TilemapData.defaultLayer(this.map)] : []);
+    this.layers = options.layers || [TilemapData.defaultLayer(this.map)];
     this.tilesets = options.tilesets || [];
   }
 
@@ -48,7 +47,42 @@ class TilemapData {
   }
 
   static fromJSON(json) {
-    const md = json?.mapData ?? json;
+    const source = json?.mapData ?? json;
+    const isTiledJson = source && !source.map
+      && Number.isFinite(Number(source.width))
+      && Array.isArray(source.layers)
+      && Array.isArray(source.tilesets);
+    const md = isTiledJson ? {
+      map: {
+        width: source.width,
+        height: source.height,
+        tileWidth: source.tilewidth,
+        tileHeight: source.tileheight,
+        orientation: source.orientation || 'orthogonal',
+      },
+      layers: source.layers
+        .filter(layer => layer?.type !== 'objectgroup' && Array.isArray(layer.data))
+        .map(layer => ({
+          name: layer.name || 'Layer',
+          width: Number(layer.width || source.width),
+          height: Number(layer.height || source.height),
+          visible: layer.visible !== false,
+          opacity: Number.isFinite(Number(layer.opacity)) ? Number(layer.opacity) : 1,
+          data: Array.from(layer.data),
+        })),
+      tilesets: source.tilesets.map(tileset => ({
+        ...tileset,
+        firstGid: Number(tileset.firstGid || tileset.firstgid || 1),
+        tileWidth: Number(tileset.tileWidth || tileset.tilewidth || source.tilewidth),
+        tileHeight: Number(tileset.tileHeight || tileset.tileheight || source.tileheight),
+        tileCount: Number(tileset.tileCount || tileset.tilecount || 0),
+        image: tileset.image
+          ? (typeof tileset.image === 'string' ? { source: tileset.image } : tileset.image)
+          : (typeof tileset.source === 'string' && /\.(png|jpe?g|gif|bmp|webp|texture)$/i.test(tileset.source)
+              ? { source: tileset.source }
+              : null),
+      })),
+    } : source;
     return new TilemapData({
       map:      md?.map,
       layers:   md?.layers?.map(l => ({ ...l, data: Array.from(l.data || []) })) || [],
@@ -111,7 +145,7 @@ class TilemapEditor extends EditorBase {
     }
 
     // If createBody already ran (super called it), refresh the UI now.
-    if (this._canvas) this._fullRefresh();
+    if (this._canvas) this._reloadSavedTilesets();
   }
 
   /* ─── Content serialization (required by EditorBase) ──────────────── */
@@ -137,7 +171,7 @@ class TilemapEditor extends EditorBase {
     } catch (e) {
       console.warn('[TilemapEditor] Could not parse content:', e);
     }
-    if (this._canvas) this._fullRefresh();
+    if (this._canvas) this._reloadSavedTilesets();
   }
 
   /* ─── createBody ─────────────────────────────────────────────────── */
@@ -293,7 +327,7 @@ class TilemapEditor extends EditorBase {
         if (!cell) return;
         const layer = this.mapData.layers[this.currentLayer];
         if (!layer) return;
-        const idx = cell.y * this.mapData.map.width + cell.x;
+        const idx = cell.y * (layer.width || this.mapData.map.width) + cell.x;
         const gid = layer.data[idx];
         if (gid > 0) {
           this.selectedGid = gid;
@@ -306,13 +340,21 @@ class TilemapEditor extends EditorBase {
       // Left-click paints
       if (e.button !== 0) return;
       this._painting = true;
+      this._strokeSnapshot = JSON.stringify(this.mapData.toJSON());
       this._applyTool(e);
     });
     canvas.addEventListener('mousemove', (e) => {
       if (!this._painting) return;
       this._applyTool(e);
     });
-    const endPaint = () => { this._painting = false; this._lastPaintCell = null; };
+    const endPaint = () => {
+      if (this._painting && this._strokeSnapshot !== JSON.stringify(this.mapData.toJSON())) {
+        this._pushUndoSnapshot(this._strokeSnapshot);
+      }
+      this._painting = false;
+      this._lastPaintCell = null;
+      this._strokeSnapshot = null;
+    };
     canvas.addEventListener('mouseup',    endPaint);
     canvas.addEventListener('mouseleave', endPaint);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());  // Prevent context menu
@@ -328,7 +370,10 @@ class TilemapEditor extends EditorBase {
     const th   = this.mapData.map.tileHeight * this.zoom;
     const cx   = Math.floor((e.clientX - rect.left) / tw);
     const cy   = Math.floor((e.clientY - rect.top)  / th);
-    if (cx < 0 || cy < 0 || cx >= this.mapData.map.width || cy >= this.mapData.map.height) return null;
+    const layer = this.mapData.layers[this.currentLayer];
+    const width = layer?.width || this.mapData.map.width;
+    const height = layer?.height || this.mapData.map.height;
+    if (cx < 0 || cy < 0 || cx >= width || cy >= height) return null;
     return { x: cx, y: cy };
   }
 
@@ -341,16 +386,18 @@ class TilemapEditor extends EditorBase {
 
     const layer = this.mapData.layers[this.currentLayer];
     if (!layer) return;
-    const idx = cell.y * this.mapData.map.width + cell.x;
+    const layerWidth = layer.width || this.mapData.map.width;
+    const idx = cell.y * layerWidth + cell.x;
 
     if (this.activeTool === 'paint') {
       const gid = this.selectedGid || 0;
       if (layer.data[idx] === gid) return;
-      this._pushUndo(); layer.data[idx] = gid;
+      layer.data[idx] = gid;
     } else if (this.activeTool === 'erase') {
       if (layer.data[idx] === 0) return;
-      this._pushUndo(); layer.data[idx] = 0;
+      layer.data[idx] = 0;
     } else if (this.activeTool === 'fill') {
+      if (layer.data[idx] === (this.selectedGid || 0)) return;
       this._pushUndo();
       this._floodFill(layer, cell.x, cell.y, layer.data[idx], this.selectedGid || 0);
     }
@@ -361,7 +408,8 @@ class TilemapEditor extends EditorBase {
 
   _floodFill(layer, startX, startY, targetGid, replaceGid) {
     if (targetGid === replaceGid) return;
-    const { width, height } = this.mapData.map;
+    const width = layer.width || this.mapData.map.width;
+    const height = layer.height || this.mapData.map.height;
     const stack   = [[startX, startY]];
     const visited = new Set();
     while (stack.length) {
@@ -401,15 +449,8 @@ class TilemapEditor extends EditorBase {
     if (maxWidth === 0) maxWidth = this.mapData.map.width || 32;
     if (maxHeight === 0) maxHeight = this.mapData.map.height || 24;
     
-    // Canvas holds the WebGL viewport
-    const wrap = this._canvas?.parentElement;
-    if (wrap) {
-      this._canvas.width  = Math.min(wrap.clientWidth, 1280);
-      this._canvas.height = Math.min(wrap.clientHeight, 960);
-    } else {
-      this._canvas.width  = Math.min(maxWidth * tileWidth * this.zoom, 1280);
-      this._canvas.height = Math.min(maxHeight * tileHeight * this.zoom, 960);
-    }
+    this._canvas.width = Math.max(1, Math.min(maxWidth * tileWidth * this.zoom, 4096));
+    this._canvas.height = Math.max(1, Math.min(maxHeight * tileHeight * this.zoom, 4096));
 
     if (this._glRenderer) {
       this._glRenderer.resize(this._canvas.width, this._canvas.height);
@@ -436,16 +477,28 @@ class TilemapEditor extends EditorBase {
         return;
       }
 
-      this._glRenderer = new TilemapGLRenderer(this._canvas, this.mapData, {});
+      this._glRenderer = new TilemapGLRenderer(this._canvas, {
+        ...this.mapData,
+        tilesets: this.mapData.tilesets.map((tileset) => ({
+          ...tileset,
+          id: tileset.firstGid,
+          imageWidth: tileset.image?.width || this._loadedTilesets.get(tileset.firstGid)?.canvas?.width || 0,
+          imageHeight: tileset.image?.height || this._loadedTilesets.get(tileset.firstGid)?.canvas?.height || 0,
+        })),
+      }, {});
       
       // Load all available D2 tilesets
       for (const [firstGid, entry] of this._loadedTilesets) {
         if (entry.d2Bytes) {
-          this._glRenderer.loadTileset(`tileset_${firstGid}`, entry.d2Bytes);
+          this._glRenderer.loadTileset(firstGid, entry.d2Bytes);
         }
       }
 
-      this._glReady = true;
+      this._glReady = [...this._loadedTilesets.values()].some(entry => !!entry.d2Bytes);
+      if (!this._glReady) {
+        this._glRenderer.destroy();
+        this._glRenderer = null;
+      }
       console.log('[TilemapEditor] WebGL renderer initialized');
     } catch (e) {
       console.error('[TilemapEditor] WebGL init failed:', e);
@@ -574,6 +627,27 @@ class TilemapEditor extends EditorBase {
         this._rebuildLayerTabs();
         this._renderMap();
       });
+      name.addEventListener('dblclick', () => this._renameLayer(idx));
+
+      const upBtn = document.createElement('button');
+      upBtn.className = 'te-icon-btn';
+      upBtn.textContent = '↑';
+      upBtn.title = 'Move layer up';
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._moveLayer(idx, -1);
+      });
+
+      const downBtn = document.createElement('button');
+      downBtn.className = 'te-icon-btn';
+      downBtn.textContent = '↓';
+      downBtn.title = 'Move layer down';
+      downBtn.disabled = idx === this.mapData.layers.length - 1;
+      downBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._moveLayer(idx, 1);
+      });
 
       const delBtn = document.createElement('button');
       delBtn.className = 'te-icon-btn te-danger';
@@ -592,11 +666,39 @@ class TilemapEditor extends EditorBase {
 
       row.appendChild(eyeBtn);
       row.appendChild(name);
+      row.appendChild(upBtn);
+      row.appendChild(downBtn);
       row.appendChild(delBtn);
       list.appendChild(row);
     });
 
     el.appendChild(list);
+  }
+
+  async _renameLayer(index) {
+    const layer = this.mapData.layers[index];
+    if (!layer) return;
+    const name = window.ModalUtils?.showForm
+      ? await window.ModalUtils.showForm('Rename Layer', [
+          { name: 'name', type: 'text', label: 'Name', defaultValue: layer.name, required: true },
+        ], { okText: 'Rename' })
+      : { name: window.prompt('Layer name:', layer.name) };
+    if (!name?.name) return;
+    this._pushUndo();
+    layer.name = String(name.name).trim() || layer.name;
+    this._rebuildLayerTabs();
+    this.markDirty?.();
+  }
+
+  _moveLayer(index, direction) {
+    const target = index + direction;
+    if (target < 0 || target >= this.mapData.layers.length) return;
+    this._pushUndo();
+    [this.mapData.layers[index], this.mapData.layers[target]]
+      = [this.mapData.layers[target], this.mapData.layers[index]];
+    this.currentLayer = target;
+    this._fullRefresh();
+    this.markDirty?.();
   }
 
   _promptAddLayer() {
@@ -693,7 +795,7 @@ class TilemapEditor extends EditorBase {
     if (!project) { this._setStatus('No active project'); return; }
 
     // Collect all image files from the entire project
-    const imageExts = ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'];
+    const imageExts = ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.texture'];
     const allFiles  = explorer.GetSourceFiles?.() || [];
     const images    = allFiles.filter(f => imageExts.some(x => (f.name || '').toLowerCase().endsWith(x)));
 
@@ -761,6 +863,10 @@ class TilemapEditor extends EditorBase {
       const storagePath = window.ProjectPaths?.normalizeStoragePath
         ? window.ProjectPaths.normalizeStoragePath(projectPath)
         : projectPath;
+      if (/\.texture$/i.test(projectPath)) {
+        await this._loadTilesetTextureMetadata(storagePath);
+        return;
+      }
       const obj = await fm.loadFile(storagePath);
       if (!obj) throw new Error(`File not found: ${storagePath}`);
 
@@ -785,8 +891,134 @@ class TilemapEditor extends EditorBase {
     }
   }
 
+  async _loadTilesetTextureMetadata(texturePath) {
+    const fm = window.serviceContainer?.get?.('fileManager') || window.fileManager;
+    const candidates = [];
+    const add = (candidate) => {
+      const normalized = window.ProjectPaths?.normalizeStoragePath
+        ? window.ProjectPaths.normalizeStoragePath(candidate)
+        : String(candidate || '').replace(/\\/g, '/');
+      if (normalized && !candidates.includes(normalized)) candidates.push(normalized);
+    };
+    const owningPath = this.file?.path || this.path;
+    if (window.ProjectPaths?.rebaseManagedPath) {
+      add(window.ProjectPaths.rebaseManagedPath(texturePath, owningPath));
+    }
+    add(texturePath);
+
+    let resolvedTexturePath = null;
+    let record = null;
+    for (const candidate of candidates) {
+      record = await fm.loadFile(candidate);
+      if (record) {
+        resolvedTexturePath = candidate;
+        break;
+      }
+    }
+    const content = record?.content ?? record?.fileContent;
+    if (content == null) throw new Error(`Texture not found: ${texturePath}`);
+    const decoded = typeof content === 'string'
+      ? (/^[A-Za-z0-9+/=\s]+$/.test(content.trim()) && !content.trimStart().startsWith('{')
+          ? atob(content.replace(/\s/g, ''))
+          : content)
+      : new TextDecoder('utf-8').decode(content);
+    const metadata = JSON.parse(decoded);
+    const sourcePath = metadata.sourceImagePath
+      || metadata.metadata?.sourceImagePath
+      || metadata.sourceImage;
+    if (!sourcePath) throw new Error(`Texture has no source image: ${resolvedTexturePath}`);
+    await this._loadTilesetImageReference(sourcePath, resolvedTexturePath || texturePath);
+  }
+
+  async _loadTilesetImageReference(imagePath, texturePath = '') {
+    const fm = window.serviceContainer?.get?.('fileManager') || window.fileManager;
+    const candidates = [];
+    const add = (path) => {
+      const value = window.ProjectPaths?.normalizeStoragePath
+        ? window.ProjectPaths.normalizeStoragePath(path)
+        : String(path || '').replace(/\\/g, '/');
+      if (value && !candidates.includes(value)) candidates.push(value);
+    };
+    if (texturePath && window.ProjectPaths?.rebaseManagedPath) {
+      add(window.ProjectPaths.rebaseManagedPath(imagePath, texturePath));
+    }
+    add(imagePath);
+
+    let record = null;
+    for (const candidate of candidates) {
+      record = await fm.loadFile(candidate);
+      if (record) break;
+    }
+    if (!record) throw new Error(`Tileset image not found: ${imagePath}`);
+
+    const content = record.content ?? record.fileContent;
+    let blob;
+    if (content instanceof ArrayBuffer || ArrayBuffer.isView(content)) {
+      const bytes = content instanceof ArrayBuffer
+        ? content
+        : content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength);
+      blob = new Blob([bytes]);
+    } else if (/^(data:|blob:)/.test(content)) {
+      await this._loadTilesetFromObjectUrl(content, texturePath || imagePath);
+      return;
+    } else {
+      blob = new Blob([Uint8Array.from(atob(content), character => character.charCodeAt(0))]);
+    }
+    const url = URL.createObjectURL(blob);
+    try {
+      await this._loadTilesetFromObjectUrl(url, texturePath || imagePath);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async _reloadSavedTilesets() {
+    this._restoringTilesets = true;
+    this._setStatus(`Restoring ${this.mapData.tilesets?.length || 0} tileset(s)…`);
+    const failures = [];
+    const savedTilesets = Array.from(this.mapData.tilesets || []);
+    this._loadedTilesets.clear();
+    this.mapData.tilesets = [];
+    for (const tileset of savedTilesets) {
+      const reference = tileset.sourceTexturePath
+        || tileset.texturePath
+        || tileset.image?.source
+        || tileset.source;
+      if (!reference) continue;
+      try {
+        if (/\.texture$/i.test(reference)) {
+          await this._loadTilesetTextureMetadata(reference);
+        } else {
+          await this._loadTilesetImageReference(reference);
+        }
+        const entries = [...this._loadedTilesets.values()];
+        const entry = entries[entries.length - 1];
+        if (entry) {
+          entry.tileset = { ...entry.tileset, ...tileset };
+          this.mapData.tilesets.push(entry.tileset);
+          this._loadedTilesets.delete(entry.tileset.firstGid);
+          entry.tileset.firstGid = Number(tileset.firstGid || entry.tileset.firstGid);
+          this._loadedTilesets.set(entry.tileset.firstGid, entry);
+        }
+      } catch (error) {
+        this._setStatus(`Tileset unavailable: ${error.message}`);
+        console.warn('[TilemapEditor] Could not restore tileset:', reference, error);
+        failures.push(`${reference}: ${error.message}`);
+        this.mapData.tilesets.push(tileset);
+      }
+    }
+    this._fullRefresh();
+    if (failures.length === 0) {
+      this._setStatus(`Loaded ${this._loadedTilesets.size} tileset(s) and ${this.mapData.layers.length} layer(s)`);
+    } else {
+      this._setStatus(`Some tilesets failed to load: ${failures.join(' | ')}`);
+    }
+    this._restoringTilesets = false;
+    this.markClean?.();
+  }
+
   _loadTilesetFromObjectUrl(url, projectPath) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
         const offscreen = document.createElement('canvas');
@@ -794,7 +1026,8 @@ class TilemapEditor extends EditorBase {
         offscreen.height = img.height;
         offscreen.getContext('2d').drawImage(img, 0, 0);
 
-        const name     = (projectPath.split('/').pop() || 'tileset').replace(/\.[^.]+$/, '');
+        const normalizedProjectPath = String(projectPath || '');
+        const name = (normalizedProjectPath.split('/').pop() || 'tileset').replace(/\.[^.]+$/, '');
         const firstGid = this._nextFirstGid();
         const { tileWidth, tileHeight } = this.mapData.map;
         const tileset = {
@@ -804,6 +1037,7 @@ class TilemapEditor extends EditorBase {
           tileHeight,
           tileCount: Math.floor(img.width / tileWidth) * Math.floor(img.height / tileHeight),
           image: { source: projectPath, width: img.width, height: img.height },
+          sourceTexturePath: /\.texture$/i.test(normalizedProjectPath) ? normalizedProjectPath : '',
         };
 
         this._loadedTilesets.set(firstGid, { canvas: offscreen, tileset });
@@ -811,10 +1045,14 @@ class TilemapEditor extends EditorBase {
         this._rebuildTilePalette();
         this._renderMap();
         this._setStatus(`Loaded tileset: ${name} (GID ${firstGid})`);
-        this.markDirty?.();
+        if (!this._restoringTilesets) this.markDirty?.();
         resolve();
       };
-      img.onerror = () => { this._setStatus('Failed to decode tileset image'); resolve(); };
+      img.onerror = () => {
+        const message = `Failed to decode tileset image: ${projectPath || 'uploaded image'}`;
+        this._setStatus(message);
+        reject(new Error(message));
+      };
       img.src = url;
     });
   }
@@ -827,12 +1065,21 @@ class TilemapEditor extends EditorBase {
 
   /* ─── Map properties ─────────────────────────────────────────────── */
 
-  _promptNewMap() {
-    const w  = parseInt(window.prompt('Map width (tiles):',   '32'), 10);
-    const h  = parseInt(window.prompt('Map height (tiles):',  '24'), 10);
-    const tw = parseInt(window.prompt('Tile width (pixels):', '16'), 10);
-    const th = parseInt(window.prompt('Tile height (pixels):','16'), 10);
-    if (!w || !h || !tw || !th || w <= 0 || h <= 0 || tw <= 0 || th <= 0) return;
+  async _promptNewMap() {
+    const values = window.ModalUtils?.showForm
+      ? await window.ModalUtils.showForm('New Tilemap', [
+          { name: 'width', type: 'number', label: 'Map width (tiles)', defaultValue: 32, min: 1, required: true },
+          { name: 'height', type: 'number', label: 'Map height (tiles)', defaultValue: 24, min: 1, required: true },
+          { name: 'tileWidth', type: 'number', label: 'Tile width (pixels)', defaultValue: 16, min: 1, required: true },
+          { name: 'tileHeight', type: 'number', label: 'Tile height (pixels)', defaultValue: 16, min: 1, required: true },
+        ], { okText: 'Create' })
+      : null;
+    if (!values) return;
+    const w = Number(values.width);
+    const h = Number(values.height);
+    const tw = Number(values.tileWidth);
+    const th = Number(values.tileHeight);
+    if (![w, h, tw, th].every(value => Number.isInteger(value) && value > 0)) return;
     this.mapData = new TilemapData({ map: { width: w, height: h, tileWidth: tw, tileHeight: th } });
     this._loadedTilesets.clear();
     this.undoStack = [];
@@ -842,15 +1089,48 @@ class TilemapEditor extends EditorBase {
     this.markDirty?.();
   }
 
-  _showMapProps() {
+  async _showMapProps() {
     const m = this.mapData.map;
-    window.alert([
-      `Size:        ${m.width} × ${m.height} tiles`,
-      `Tile size:   ${m.tileWidth} × ${m.tileHeight} px`,
-      `Orientation: ${m.orientation}`,
-      `Layers:      ${this.mapData.layers.length}`,
-      `Tilesets:    ${this.mapData.tilesets.length}`,
-    ].join('\n'));
+    if (!window.ModalUtils?.showForm) return;
+    const values = await window.ModalUtils.showForm('Map Properties', [
+      { name: 'width', type: 'number', label: 'Map width (tiles)', defaultValue: m.width, min: 1, required: true },
+      { name: 'height', type: 'number', label: 'Map height (tiles)', defaultValue: m.height, min: 1, required: true },
+      { name: 'tileWidth', type: 'number', label: 'Tile width (pixels)', defaultValue: m.tileWidth, min: 1, required: true },
+      { name: 'tileHeight', type: 'number', label: 'Tile height (pixels)', defaultValue: m.tileHeight, min: 1, required: true },
+      {
+        name: 'orientation',
+        type: 'select',
+        label: 'Orientation',
+        defaultValue: m.orientation,
+        options: ['orthogonal', 'isometric', 'staggered', 'hexagonal'].map(value => ({ value, text: value })),
+      },
+    ], { okText: 'Apply' });
+    if (!values) return;
+    const next = {
+      width: Number(values.width),
+      height: Number(values.height),
+      tileWidth: Number(values.tileWidth),
+      tileHeight: Number(values.tileHeight),
+      orientation: values.orientation,
+    };
+    if (![next.width, next.height, next.tileWidth, next.tileHeight].every(value => Number.isInteger(value) && value > 0)) return;
+
+    this._pushUndo();
+    const resizedLayers = this.mapData.layers.map(layer => {
+      const oldWidth = layer.width || m.width;
+      const oldHeight = layer.height || m.height;
+      const data = new Array(next.width * next.height).fill(0);
+      for (let y = 0; y < Math.min(oldHeight, next.height); y++) {
+        for (let x = 0; x < Math.min(oldWidth, next.width); x++) {
+          data[y * next.width + x] = layer.data?.[y * oldWidth + x] || 0;
+        }
+      }
+      return { ...layer, width: next.width, height: next.height, data };
+    });
+    this.mapData.map = { ...m, ...next };
+    this.mapData.layers = resizedLayers;
+    this._fullRefresh();
+    this.markDirty?.();
   }
 
   /* ─── Zoom ───────────────────────────────────────────────────────── */
@@ -875,7 +1155,12 @@ class TilemapEditor extends EditorBase {
   /* ─── Undo / Redo ────────────────────────────────────────────────── */
 
   _pushUndo() {
-    this.undoStack.push(JSON.stringify(this.mapData.toJSON()));
+    this._pushUndoSnapshot(JSON.stringify(this.mapData.toJSON()));
+  }
+
+  _pushUndoSnapshot(snapshot) {
+    if (!snapshot) return;
+    this.undoStack.push(snapshot);
     this.redoStack = [];
     if (this.undoStack.length > 50) this.undoStack.shift();
   }
@@ -1208,14 +1493,11 @@ class TilemapEditor extends EditorBase {
   }
 
   _hashPixels(pixelData) {
-    // Simple hash of pixel data for quick equality check
-    let hash = 0;
-    for (let i = 0; i < pixelData.length; i += 4) {
-      // Only hash RGB, ignore alpha variations
-      hash = ((hash << 5) - hash) + pixelData[i] + pixelData[i + 1] + pixelData[i + 2];
-      hash = hash & 0xffffffff;
+    let result = '';
+    for (let index = 0; index < pixelData.length; index += 8192) {
+      result += btoa(String.fromCharCode(...pixelData.subarray(index, Math.min(index + 8192, pixelData.length))));
     }
-    return hash.toString(36);
+    return result;
   }
 
   /* ─── Texture file creation (PNG → .texture metadata) ───────────── */
@@ -1334,6 +1616,8 @@ class TilemapEditor extends EditorBase {
   static getPriority()       { return 8; }
   static canCreate = true;
   static getDefaultFolder()  { return 'Sources/Maps'; }
+  static getCreateIcon() { return '🗺️'; }
+  static getCreateLabel() { return 'Tilemap'; }
 
   static createNew() {
     return JSON.stringify(new TilemapData().toJSON(), null, 2);

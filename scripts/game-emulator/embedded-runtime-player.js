@@ -110,6 +110,12 @@ class RuntimeArchiveFileManager {
     return record ? { ...record, path: normalizedPath } : null;
   }
 
+  getFile(path) {
+    const normalizedPath = this.sanitizePath(path);
+    const record = this.records.get(normalizedPath);
+    return record ? { ...record, path: normalizedPath } : null;
+  }
+
   async fileExists(path) {
     return this.records.has(this.sanitizePath(path));
   }

@@ -202,7 +202,7 @@ class TilemapGLRenderer {
         if (!tileset) continue;
 
         // Get GPU texture for this tileset
-        const gpuTex = this.tilesetCache.get(tileset.id);
+        const gpuTex = this.tilesetCache.get(tileset.id ?? `tileset_${tileset.firstGid}`);
         if (!gpuTex) continue;
 
         // Calculate local tile ID within tileset

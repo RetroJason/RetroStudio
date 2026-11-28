@@ -9,13 +9,19 @@ class FileIOService {
     this.dbVersion = 1;
     this.initPromise = null; // Track initialization
     this.clearOnStartup = options.clearOnStartup || false; // Clear IndexedDB on startup
+    // Node.js backend: storage paths resolve under this directory (defaults to process.cwd()).
+    this.nodeRootDir = options.nodeRootDir || null;
     
     this.initPromise = this.initialize();
   }
   
   async initialize() {
     // Try to determine the best storage method
-    if (this.isNodeEnvironment()) {
+    if (this.isVsCodeWebview()) {
+      this.storageType = 'vscode';
+      this.initVsCodeBridge();
+      console.log('[FileIOService] Using VS Code workspace storage');
+    } else if (this.isNodeEnvironment()) {
       this.storageType = 'nodejs';
       console.log('[FileIOService] Using Node.js filesystem');
     } else if (this.supportsIndexedDB()) {
@@ -219,6 +225,8 @@ class FileIOService {
       switch (this.storageType) {
         case 'indexeddb':
           return await this.saveToIndexedDB(fileData);
+        case 'vscode':
+          return await this.saveToVsCode(fileData);
         case 'nodejs':
           return await this.saveToNodeFS(fileData);
         default:
@@ -240,6 +248,8 @@ class FileIOService {
       switch (this.storageType) {
         case 'indexeddb':
           return await this.loadFromIndexedDB(normalizedPath);
+        case 'vscode':
+          return await this.loadFromVsCode(normalizedPath);
         case 'nodejs':
           return await this.loadFromNodeFS(normalizedPath);
         default:
@@ -344,52 +354,128 @@ class FileIOService {
   async saveToFileSystem(fileData) { throw new Error('File System Access not supported'); }
   async loadFromFileSystem(path) { throw new Error('File System Access not supported'); }
   
-  // Node.js filesystem implementation
-  async saveToNodeFS(fileData) {
-    if (typeof require === 'function') {
-      const fs = require('fs').promises;
-      const path = require('path');
-      
-      const fullPath = path.join(process.cwd(), fileData.path);
-      const dir = path.dirname(fullPath);
-      
-      // Ensure directory exists
-      await fs.mkdir(dir, { recursive: true });
-      
-      // Write file
-      await fs.writeFile(fullPath, fileData.content, 'utf8');
-      return fileData;
+  // Node.js filesystem implementation (used by the headless CLI build).
+  // Records mirror IndexedDB ones: binary files load as { content: ArrayBuffer,
+  // fileContent: base64, binaryData: true }, text files as strings.
+  getNodeModule(name) {
+    if (typeof require === 'function') return require(name);
+    if (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function') {
+      return process.getBuiltinModule(name);
     }
     throw new Error('Node.js environment not available');
   }
+
+  resolveNodePath(storagePath) {
+    const pathModule = this.getNodeModule('path');
+    const root = pathModule.resolve(this.nodeRootDir || process.cwd());
+    const fullPath = pathModule.resolve(root, String(storagePath || '').replace(/\\/g, '/').replace(/^\/+/, ''));
+    if (fullPath !== root && !fullPath.startsWith(root + pathModule.sep)) {
+      throw new Error(`Path escapes the Node storage root: ${storagePath}`);
+    }
+    return fullPath;
+  }
+
+  // Same text/binary split ProjectExplorer.addFileToProject and CopyBuilder use.
+  isNodeTextPath(storagePath) {
+    const ext = String(storagePath || '').toLowerCase().split('/').pop().split('.').pop();
+    return ['lua', 'txt', 'pal', 'sfx', 'p8mus', 'p8', 'sprite', 'json', 'package', 'font', 'texture',
+      'frameset', 'tilemap', 'tmj', 'xml', 'csv', 'md', 'ini'].includes(ext);
+  }
+
+  async saveToNodeFS(fileData) {
+    const fs = this.getNodeModule('fs').promises;
+    const pathModule = this.getNodeModule('path');
+    const fullPath = this.resolveNodePath(fileData.path);
+    await fs.mkdir(pathModule.dirname(fullPath), { recursive: true });
+
+    const stored = fileData.fileContent;
+    const bytes = (fileData.binaryData && typeof stored === 'string')
+      ? Buffer.from(stored, 'base64')
+      : Buffer.from(typeof stored === 'string' ? stored : String(stored ?? ''), 'utf8');
+    await fs.writeFile(fullPath, bytes);
+    return fileData;
+  }
   
   async loadFromNodeFS(path) {
-    if (typeof require === 'function') {
-      const fs = require('fs').promises;
-      const pathModule = require('path');
-      
-      const fullPath = pathModule.join(process.cwd(), path);
-      
+    const fs = this.getNodeModule('fs').promises;
+    const fullPath = this.resolveNodePath(path);
+    let raw;
+    let stats;
+    try {
+      stats = await fs.stat(fullPath);
+      if (!stats.isFile()) return null;
+      raw = await fs.readFile(fullPath);
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        return null;
+      }
+      throw error;
+    }
+
+    const isText = this.isNodeTextPath(path);
+    let content;
+    if (isText) {
+      content = raw.toString('utf8');
+    } else {
+      content = new ArrayBuffer(raw.length);
+      new Uint8Array(content).set(raw);
+    }
+    return {
+      path,
+      filename: path.split('/').pop(),
+      directory: path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '',
+      content,
+      fileContent: isText ? content : raw.toString('base64'),
+      binaryData: !isText,
+      lastModified: stats.mtime.getTime(),
+      size: stats.size
+    };
+  }
+
+  async listFromNodeFS(directoryPath) {
+    const fs = this.getNodeModule('fs').promises;
+    const pathModule = this.getNodeModule('path');
+    const prefix = String(directoryPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const results = [];
+    const walk = async (relDir) => {
+      let entries;
       try {
-        const content = await fs.readFile(fullPath, 'utf8');
-        const stats = await fs.stat(fullPath);
-        
-        return {
-          path: path,
-          filename: pathModule.basename(path),
-          directory: pathModule.dirname(path),
-          content: content,
-          lastModified: stats.mtime.getTime(),
-          size: stats.size
-        };
+        entries = await fs.readdir(this.resolveNodePath(relDir), { withFileTypes: true });
       } catch (error) {
-        if (error.code === 'ENOENT') {
-          return null; // File not found
-        }
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return;
         throw error;
       }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const entry of entries) {
+        const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          await walk(relPath);
+        } else if (entry.isFile()) {
+          const stats = await fs.stat(pathModule.join(this.resolveNodePath(relDir), entry.name));
+          results.push({
+            path: relPath,
+            filename: entry.name,
+            directory: relDir,
+            binaryData: !this.isNodeTextPath(relPath),
+            lastModified: stats.mtime.getTime(),
+            size: stats.size
+          });
+        }
+      }
+    };
+    await walk(prefix);
+    return results;
+  }
+
+  async deleteFromNodeFS(path) {
+    const fs = this.getNodeModule('fs').promises;
+    try {
+      await fs.unlink(this.resolveNodePath(path));
+      return true;
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
     }
-    throw new Error('Node.js environment not available');
   }
   
   // List files in a directory
@@ -401,6 +487,10 @@ class FileIOService {
       switch (this.storageType) {
         case 'indexeddb':
           return await this.listFromIndexedDB(scopedDirectoryPath);
+        case 'vscode':
+          return await this.listFromVsCode(scopedDirectoryPath);
+        case 'nodejs':
+          return await this.listFromNodeFS(scopedDirectoryPath);
         default:
           return [];
       }
@@ -458,6 +548,10 @@ class FileIOService {
       switch (this.storageType) {
         case 'indexeddb':
           return await this.deleteFromIndexedDB(normalizedPath);
+        case 'vscode':
+          return await this.deleteFromVsCode(normalizedPath);
+        case 'nodejs':
+          return await this.deleteFromNodeFS(normalizedPath);
         default:
           return false;
       }
@@ -700,6 +794,144 @@ class FileIOService {
            lowerPath.startsWith('build\\') ||
            lowerPath.startsWith('gameobjects/') ||
            lowerPath.startsWith('gameobjects\\');
+  }
+
+  // ---- VS Code webview backend (Retrowww/apps/vscode-retrostudio) ----
+  // Selected only when the extension injects window.__RETROSTUDIO_VSCODE__.
+  // File operations are proxied over postMessage to the extension host, which
+  // reads/writes real files in the workspace folder with vscode.workspace.fs.
+  isVsCodeWebview() {
+    const host = typeof window !== 'undefined' ? window.__RETROSTUDIO_VSCODE__ : null;
+    return !!host && host.storage === 'vscode'
+      && (!!host.vscodeApi || typeof acquireVsCodeApi === 'function');
+  }
+
+  initVsCodeBridge() {
+    const host = window.__RETROSTUDIO_VSCODE__;
+    // acquireVsCodeApi() may only be called once per webview; share the handle.
+    if (!host.vscodeApi) host.vscodeApi = acquireVsCodeApi();
+    this.vscodeApi = host.vscodeApi;
+    this.vscodePending = new Map();
+    this.vscodeNextId = 1;
+    // Per-session record of how each path was saved, so reloads round-trip exactly.
+    this.vscodeMeta = new Map();
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (!msg || msg.channel !== 'retrostudio' || typeof msg.replyTo !== 'string') return;
+      const pending = this.vscodePending.get(msg.replyTo);
+      if (!pending) return;
+      this.vscodePending.delete(msg.replyTo);
+      if (msg.ok) pending.resolve(msg.result);
+      else pending.reject(new Error(msg.error || 'VS Code host request failed'));
+    });
+  }
+
+  vscodeRequest(op, args = {}) {
+    const id = `fio-${this.vscodeNextId++}`;
+    return new Promise((resolve, reject) => {
+      this.vscodePending.set(id, { resolve, reject });
+      this.vscodeApi.postMessage({ channel: 'retrostudio', id, op, ...args });
+    });
+  }
+
+  // Files saved without a session record are classified by extension, matching
+  // ProjectExplorer.addFileToProject's text list.
+  isVsCodeTextPath(path) {
+    const ext = String(path || '').toLowerCase().split('/').pop().split('.').pop();
+    return ['lua', 'txt', 'pal', 'sfx', 'p8mus', 'p8', 'sprite', 'json', 'package', 'font', 'texture',
+      'frameset', 'tilemap', 'tmj', 'tmx', 'xml', 'csv', 'md', 'ini'].includes(ext);
+  }
+
+  async saveToVsCode(fileData) {
+    const stored = fileData.fileContent;
+    let encoding = 'utf8';
+    let data;
+    if (fileData.binaryData && typeof stored === 'string') {
+      encoding = 'base64';
+      data = stored;
+    } else if (typeof stored === 'string') {
+      data = stored;
+    } else if (typeof Blob !== 'undefined' && stored instanceof Blob) {
+      const bytes = new Uint8Array(await stored.arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      encoding = 'base64';
+      data = btoa(binary);
+    } else {
+      data = stored && typeof stored === 'object' ? JSON.stringify(stored) : String(stored ?? '');
+    }
+    await this.vscodeRequest('fs.write', { path: fileData.path, encoding, data });
+    this.vscodeMeta.set(fileData.path, { binaryData: encoding === 'base64', builderId: fileData.builderId });
+    return fileData;
+  }
+
+  async loadFromVsCode(path) {
+    if (!path || typeof path !== 'string') {
+      throw new Error(`Invalid path: ${path}`);
+    }
+    const res = await this.vscodeRequest('fs.read', { path });
+    if (!res || !res.exists) return null;
+
+    const binaryString = atob(res.base64 || '');
+    const bytes = new Uint8Array(binaryString.length);
+    for (let i = 0; i < binaryString.length; i++) {
+      bytes[i] = binaryString.charCodeAt(i);
+    }
+    const meta = this.vscodeMeta.get(path);
+    let isText = meta ? !meta.binaryData : this.isVsCodeTextPath(path);
+    let text = null;
+    if (isText) {
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch (_) {
+        isText = false;
+      }
+    }
+    return {
+      ...(meta && meta.builderId ? { builderId: meta.builderId } : {}),
+      path,
+      filename: path.split('/').pop(),
+      directory: path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '',
+      content: isText ? text : bytes.buffer,
+      fileContent: isText ? text : (res.base64 || ''),
+      binaryData: !isText,
+      lastModified: res.mtime || Date.now(),
+      size: typeof res.size === 'number' ? res.size : bytes.length
+    };
+  }
+
+  // Same scoping rules as listFromIndexedDB.
+  async listFromVsCode(directoryPath) {
+    const res = await this.vscodeRequest('fs.list');
+    const hasDir = typeof directoryPath === 'string' && directoryPath.length > 0;
+    const dirLower = hasDir ? directoryPath.toLowerCase() : '';
+    const dirBoundary = hasDir ? `${dirLower}/` : '';
+    const results = [];
+    for (const file of (res && res.files) || []) {
+      const path = file.path;
+      const directory = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
+      const pathLower = path.toLowerCase();
+      if (hasDir && !(pathLower === dirLower || directory.toLowerCase() === dirLower || pathLower.startsWith(dirBoundary))) {
+        continue;
+      }
+      const meta = this.vscodeMeta.get(path);
+      results.push({
+        path,
+        filename: path.split('/').pop(),
+        directory,
+        binaryData: meta ? !!meta.binaryData : !this.isVsCodeTextPath(path),
+        ...(meta && meta.builderId ? { builderId: meta.builderId } : {})
+      });
+    }
+    return results;
+  }
+
+  async deleteFromVsCode(path) {
+    const res = await this.vscodeRequest('fs.delete', { path });
+    this.vscodeMeta.delete(path);
+    return !!(res && res.deleted);
   }
 }
 

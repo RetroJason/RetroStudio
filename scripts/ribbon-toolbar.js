@@ -1796,7 +1796,8 @@ class RibbonToolbar {
     rotateButton.setAttribute('aria-label', 'Rotate screenshot 90 degrees clockwise');
     rotateButton.style.display = 'block';
     rotateButton.style.margin = '0 0 12px auto';
-    body.append(rotateButton, image);
+    if (framebuffer) body.appendChild(rotateButton);
+    body.appendChild(image);
 
     const footer = document.createElement('div');
     footer.className = 'modal-footer';
@@ -1824,6 +1825,7 @@ class RibbonToolbar {
 
     closeButton.addEventListener('click', cleanup);
     rotateButton.addEventListener('click', async () => {
+      if (!framebuffer) return;
       rotateButton.disabled = true;
       try {
         const nextRotation = (rotationDegrees + 90) % 360;

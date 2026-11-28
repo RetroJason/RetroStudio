@@ -173,6 +173,26 @@ class EditorBase extends ViewerBase {
     const activeTabData = window.tabManager.getActiveTab?.();
     return activeTabData && activeTabData.viewer === this;
   }
+
+  async reload() {
+    if (!this.path || this.isDirty) return false;
+
+    const fileManager = window.serviceContainer?.get?.('fileManager') || window.fileManager;
+    const storagePath = window.ProjectPaths?.normalizeStoragePath
+      ? window.ProjectPaths.normalizeStoragePath(this.path)
+      : this.path;
+    const record = fileManager
+      ? await fileManager.loadFile(storagePath)
+      : await window.fileIOService?.loadFile(storagePath);
+    if (!record) return false;
+
+    const content = record.content ?? record.fileContent;
+    if (content === undefined || content === null) return false;
+    this.file = record;
+    this.setContent(content);
+    this.markClean();
+    return true;
+  }
   
   // Override createElement to create editor content without toolbar
   createElement() {

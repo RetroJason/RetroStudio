@@ -463,7 +463,8 @@ class LuaImageExtensions extends BaseLuaExtension {
       : (texHandle.paletteIndex || asset.paletteSlot || 1);
     const paletteOffset = asset.paletteOffset || 0;
 
-    if (paletteIndex !== this._activePaletteIndex || paletteOffset !== this._activePaletteOffset) {
+    const paletteKey = `${paletteIndex}:${paletteOffset}`;
+    if (gpu.__retrostudioPaletteKey !== paletteKey) {
       this._activatePalette(paletteIndex, paletteOffset);
     }
 
@@ -513,6 +514,7 @@ class LuaImageExtensions extends BaseLuaExtension {
     this.gpu.setPaletteOffset(offset);
     this._activePaletteIndex = index;
     this._activePaletteOffset = offset;
+    this.gpu.__retrostudioPaletteKey = `${index}:${offset}`;
   }
 
   async _loadPaletteMap() {

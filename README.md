@@ -24,6 +24,36 @@ A retro-style game development IDE with integrated audio synthesis, visual edito
 4. Add sound effects, scripts, and other assets
 5. Use the Build button to generate final project files
 
+## Headless Build (CLI)
+
+`scripts/cli/build-project.js` runs the studio's own build and export pipeline
+(`RwpService.exportProject` → `RwaService.buildRuntimePackage` → `BuildSystem.buildProject`
+and the registered builders) under Node 22+, with no browser:
+
+```bash
+node scripts/cli/build-project.js <projectDir> [--out <dir>] [--keep-build] [--verbose]
+# e.g.
+node scripts/cli/build-project.js test/World1Time/World1Time --out test/World1Time
+```
+
+- `<projectDir>` is a project folder in the IDE layout (`<Project>/Sources/...`); its
+  folder name is the project name.
+- Writes `<out>/<Project>.rwp` and `<out>/runtime/<Project>.rwa` (the runtime package
+  embedded in the `.rwp`). `--out` defaults to `<projectDir>/dist`.
+- Intermediate build outputs go to `<projectDir>/build/` (the IDE's "Build Output"),
+  removed afterwards unless `--keep-build` is given.
+
+How it works (`scripts/cli/headless-studio.js`, reusable from other Node scripts and
+tests via `buildProject()` / `loadStudioScripts()`): the browser scripts are evaluated in
+`index.html` order, storage uses `FileIOService`'s `nodejs` backend rooted at the project's
+parent folder, and the real `ProjectExplorer` class is populated from the files on disk.
+Unlike the IDE it does not backfill template defaults (e.g. `Palettes/retrowatch_256.act`)
+into the project, so commit those if the IDE added them. Node stand-ins for browser APIs
+live in `scripts/cli/node-shims.js`: a PNG-only `Image` + minimal 2D canvas
+(`drawImage`/`getImageData`/`putImageData`, browser-style premultiplied readback; other
+canvas calls throw, so TrueType `.font` builds are not supported headlessly) and `fetch`
+of studio-relative files such as `version.json`.
+
 ## Architecture
 
 - **Preview vs Build**: Real-time preview for development, separate build process for final output

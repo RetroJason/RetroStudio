@@ -38,6 +38,8 @@ class ProjectExplorer {
               Music: { type: 'folder', filter: ['.mod', '.xm', '.s3m', '.it', '.mptm', '.p8mus'], children: {} },
               SFX: { type: 'folder', filter: ['.wav', '.sfx'], children: {} },
               Images: { type: 'folder', filter: ['.png', '.gif', '.jpg', '.jpeg', '.bmp', '.tga', '.texture', '.frameset', '.d2'], children: {} },
+              Fonts: { type: 'folder', filter: ['.font', '.ttf', '.otf', '.woff', '.woff2', '.png', '.fnt', '.d2'], children: {} },
+              Maps: { type: 'folder', filter: ['.tilemap', '.tmj', '.tmx', '.d2m'], children: {} },
               Palettes: { type: 'folder', filter: ['.act', '.pal', '.aco'], children: {} },
               Lua: { type: 'folder', filter: ['.lua', '.txt'], children: {} },
               Sprites: { type: 'folder', filter: ['.sprite'], children: {} },

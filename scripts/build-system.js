@@ -287,7 +287,17 @@ class BuildSystem {
       }
 
       // Get all resource file paths from project explorer (storage-first approach)
-      const resourceFilePaths = this.getAllResourceFilePaths();
+      const resourceFilePaths = this.getAllResourceFilePaths().sort((left, right) => {
+        const priority = (filePath) => {
+          const extension = this.getFileExtension(filePath);
+          if (extension === '.texture') return 10;
+          if (extension === '.font') return 40;
+          if (extension === '.frameset') return 50;
+          if (extension === '.sprite' || extension === '.tilemap' || extension === '.tmj') return 60;
+          return 30;
+        };
+        return priority(left) - priority(right) || left.localeCompare(right);
+      });
       console.log(`[BuildSystem] Found ${resourceFilePaths.length} resource files to process`);
 
       // Build a set of image base names that have a companion .texture file,

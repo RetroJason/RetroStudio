@@ -155,6 +155,90 @@
   font-weight: 600;
 }
 
+.font-editor [data-bitmap-only] {
+  display: none;
+}
+
+.font-editor--bitmap [data-outline-only] {
+  display: none;
+}
+
+.font-editor--bitmap [data-bitmap-only] {
+  display: block;
+}
+
+.font-editor__bitmapMetrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.font-editor__bitmapField {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.font-editor__bitmapField span,
+.font-editor__rangeField span {
+  color: #a8b1c0;
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.font-editor__bitmapField strong {
+  overflow-wrap: anywhere;
+  color: #f6f8fb;
+  font-size: 13px;
+}
+
+.font-editor__bitmapField input,
+.font-editor__bitmapField select,
+.font-editor__rangeField input {
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(7, 10, 15, 0.9);
+  color: #f6f8fb;
+  padding: 7px 8px;
+  font: inherit;
+}
+
+.font-editor__bitmapRanges {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.font-editor__range {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(74px, 1fr));
+  align-items: end;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  color: #cbd3df;
+  font-size: 12px;
+}
+
+.font-editor__range code {
+  grid-column: 1 / -1;
+  color: #f0b86f;
+  font-size: 13px;
+}
+
+.font-editor__rangeField {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .font-editor__card--atlas {
   margin-top: auto;
 }

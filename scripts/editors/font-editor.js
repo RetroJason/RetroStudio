@@ -199,7 +199,7 @@ class FontEditor extends EditorBase {
             <div class="font-editor__sourcePath" data-role="source-path"></div>
           </div>
 
-          <div class="font-editor__card">
+          <div class="font-editor__card" data-outline-only>
             <div class="font-editor__grid">
               <label class="font-editor__field">
                 <span>Font Size</span>
@@ -238,6 +238,12 @@ class FontEditor extends EditorBase {
 
               <div class="font-editor__estimate" data-role="estimate-stats"></div>
             </div>
+          </div>
+
+          <div class="font-editor__card font-editor__card--bitmap" data-bitmap-only>
+            <div class="font-editor__eyebrow">Bitmap Font Metrics</div>
+            <div class="font-editor__bitmapMetrics" data-role="bitmap-metrics"></div>
+            <div class="font-editor__bitmapRanges" data-role="bitmap-ranges"></div>
           </div>
 
           <div class="font-editor__card font-editor__card--atlas">
@@ -289,11 +295,14 @@ class FontEditor extends EditorBase {
     this.statusElements.sourceName = root.querySelector('[data-role="source-name"]');
     this.statusElements.sourcePath = root.querySelector('[data-role="source-path"]');
     this.statusElements.status = root.querySelector('[data-role="status"]');
+    this.statusElements.bitmapMetrics = root.querySelector('[data-role="bitmap-metrics"]');
+    this.statusElements.bitmapRanges = root.querySelector('[data-role="bitmap-ranges"]');
 
     this.previewCanvas = root.querySelector('[data-role="preview-canvas"]');
     this.atlasCanvas = root.querySelector('[data-role="atlas-canvas"]');
     this.previewStats = root.querySelector('[data-role="preview-stats"]');
     this.estimateStats = root.querySelector('[data-role="estimate-stats"]');
+    this.root = root;
   }
 
   _startLoad() {
@@ -323,7 +332,9 @@ class FontEditor extends EditorBase {
       }
 
       this._syncMetadataFromForm();
-      this.markDirty();
+      if (!this._isBitmapFont()) {
+        this.markDirty();
+      }
       this.renderPreview().catch(error => {
         console.error('[FontEditor] Failed to render preview:', error);
         this._setStatus(error.message || String(error), 'error');
@@ -382,7 +393,8 @@ class FontEditor extends EditorBase {
       this.metadata = FontEditor.createDefaultMetadata();
     }
 
-    this.previewText = this.metadata.previewText || this.previewText;
+    this.previewText = this.metadata.previewText
+      || (this._isBitmapFont() ? this._bitmapSampleText() : this.previewText);
     this._applyMetadataToForm();
     await this.renderPreview();
 
@@ -415,6 +427,7 @@ class FontEditor extends EditorBase {
     this.form.previewForegroundColor.value = this.previewForegroundColor || '#ffffff';
 
     this._refreshSourceSummary();
+    this.root?.classList.toggle('font-editor--bitmap', this._isBitmapFont());
     this.setReadOnly(this.readOnly);
   }
 
@@ -426,6 +439,9 @@ class FontEditor extends EditorBase {
     this.previewText = this.form.previewText.value;
     this.previewBackgroundColor = this.form.previewBackgroundColor.value || '#000000';
     this.previewForegroundColor = this.form.previewForegroundColor.value || '#ffffff';
+    if (this._isBitmapFont()) {
+      return;
+    }
     this.metadata.fontSize = FontEditor._parseInteger(this.form.fontSize.value, 32);
     this.metadata.outputPixelFormat = this.form.outputPixelFormat.value;
     this.metadata.padding = FontEditor._parseInteger(this.form.padding.value, 1);
@@ -443,17 +459,8 @@ class FontEditor extends EditorBase {
   async renderPreview() {
     const currentRevision = ++this.previewRevision;
 
-    // A bitmap font has no outline to rasterise and none of the controls on
-    // this form apply to it. Bail out before _syncMetadataFromForm(), which
-    // would otherwise stamp this editor's TTF defaults over the atlas
-    // description and make the font unbuildable.
     if (this._isBitmapFont()) {
-      this._clearPreview();
-      this._setStatus(
-        'This is a bitmap font: its glyphs come from the linked atlas image, not a TrueType face. '
-        + 'Edit the atlas to change it.',
-        'neutral'
-      );
+      await this._renderBitmapFontPreview(currentRevision);
       return;
     }
 
@@ -515,6 +522,274 @@ class FontEditor extends EditorBase {
     this.previewStats.textContent = `${atlas.glyphs.length} glyphs | ${atlas.width}x${atlas.height} atlas | line ${atlas.lineHeight} | base ${atlas.base}`;
     this.estimateStats.textContent = `Converted size: ${estimatedSize.toLocaleString()} bytes (${this.metadata.outputPixelFormat}) | .fnt ${this.previewFntBytes.length.toLocaleString()} bytes`;
     this._setStatus('', 'neutral');
+  }
+
+  async _renderBitmapFontPreview(revision) {
+    this._refreshSourceSummary();
+    this.root?.classList.add('font-editor--bitmap');
+    this._setStatus('Rendering bitmap font...', 'working');
+
+    const sourcePath = this.metadata.sourceAtlasPath;
+    if (!sourcePath) {
+      this._clearPreview();
+      this._setStatus('Bitmap font has no linked source atlas.', 'error');
+      return;
+    }
+
+    const image = await this._loadBitmapAtlasImage(sourcePath);
+    if (revision !== this.previewRevision) return;
+
+    const glyphs = this._expandBitmapGlyphs(image.naturalWidth, image.naturalHeight);
+    this._renderBitmapMetrics(glyphs);
+    const atlasCanvas = this.atlasCanvas;
+    if (!atlasCanvas) return;
+    atlasCanvas.width = image.naturalWidth;
+    atlasCanvas.height = image.naturalHeight;
+    atlasCanvas.getContext('2d').drawImage(image, 0, 0);
+
+    const glyphByCode = new Map(glyphs.map(glyph => [glyph.id, glyph]));
+    const canvas = this.previewCanvas;
+    canvas.width = FontEditor.WATCH_WIDTH;
+    canvas.height = FontEditor.WATCH_HEIGHT;
+    const context = canvas.getContext('2d');
+    context.fillStyle = this.previewBackgroundColor;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.imageSmoothingEnabled = false;
+
+    let penX = 24;
+    let penY = 80;
+    const lineHeight = Number(this.metadata.lineHeight) || 16;
+    const tintCanvas = document.createElement('canvas');
+    const tintContext = tintCanvas.getContext('2d');
+    const foreground = this.previewForegroundColor || '#ffffff';
+
+    for (const character of this.previewText || '') {
+      if (character === '\n') {
+        penX = 24;
+        penY += lineHeight;
+        continue;
+      }
+
+      const glyph = glyphByCode.get(character.codePointAt(0));
+      if (!glyph) {
+        penX += Number(this.metadata.fontSize) || 14;
+        continue;
+      }
+      if (glyph.width > 0 && glyph.height > 0) {
+        tintCanvas.width = glyph.width;
+        tintCanvas.height = glyph.height;
+        tintContext.clearRect(0, 0, glyph.width, glyph.height);
+        tintContext.drawImage(
+          image,
+          glyph.x,
+          glyph.y,
+          glyph.width,
+          glyph.height,
+          0,
+          0,
+          glyph.width,
+          glyph.height
+        );
+        tintContext.globalCompositeOperation = 'source-in';
+        tintContext.fillStyle = foreground;
+        tintContext.fillRect(0, 0, glyph.width, glyph.height);
+        tintContext.globalCompositeOperation = 'source-over';
+        context.drawImage(tintCanvas, penX + glyph.xoffset, penY + glyph.yoffset);
+      }
+      penX += glyph.xadvance;
+    }
+
+    this.previewStats.textContent =
+      `${glyphs.length} glyphs | ${image.naturalWidth}x${image.naturalHeight} atlas | line ${lineHeight} | base ${this.metadata.base ?? lineHeight}`;
+    this.estimateStats.textContent =
+      `Bitmap source: ${sourcePath} | ${glyphs.length} characters`;
+    this._setStatus('Bitmap atlas linked and rendered.', 'neutral');
+  }
+
+  _renderBitmapMetrics(glyphs) {
+    const grid = this.metadata.atlas || {};
+    const ranges = Array.isArray(this.metadata.ranges) ? this.metadata.ranges : [];
+    this.statusElements.bitmapMetrics.innerHTML = `
+      ${this._bitmapNumberField('columns', 'Columns', grid.columns, 1)}
+      ${this._bitmapNumberField('cellWidth', 'Cell width', grid.cellWidth, 1)}
+      ${this._bitmapNumberField('cellHeight', 'Cell height', grid.cellHeight, 1)}
+      ${this._bitmapNumberField('firstCode', 'First code', grid.firstCode ?? 0, 0)}
+      ${this._bitmapNumberField('lineHeight', 'Line height', this.metadata.lineHeight ?? grid.cellHeight, 1)}
+      ${this._bitmapNumberField('base', 'Baseline', this.metadata.base ?? this.metadata.lineHeight ?? grid.cellHeight, 0)}
+      <label class="font-editor__bitmapField">
+        <span>Output format</span>
+        <select data-bitmap-field="outputPixelFormat">
+          ${FontEditor.OUTPUT_PIXEL_FORMATS.map(format => `<option value="${format}"${format === this.metadata.outputPixelFormat ? ' selected' : ''}>${format}</option>`).join('')}
+        </select>
+      </label>
+      <div class="font-editor__bitmapField font-editor__bitmapField--readonly">
+        <span>Glyph count</span>
+        <strong>${glyphs.length}</strong>
+      </div>
+    `;
+
+    this.statusElements.bitmapMetrics.querySelectorAll('[data-bitmap-field]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const field = input.dataset.bitmapField;
+        if (field === 'outputPixelFormat') {
+          this.metadata.outputPixelFormat = input.value;
+        } else if (field === 'lineHeight' || field === 'base') {
+          this.metadata[field] = Number(input.value);
+        } else {
+          this.metadata.atlas[field] = Number(input.value);
+        }
+        this.markDirty();
+        this.renderPreview().catch(error => this._setStatus(error.message || String(error), 'error'));
+      });
+    });
+
+    const describeCode = (code) => {
+      if (code === 32) return 'space';
+      if (code >= 33 && code <= 126) return `'${String.fromCodePoint(code)}'`;
+      return `U+${code.toString(16).toUpperCase().padStart(4, '0')}`;
+    };
+    this.statusElements.bitmapRanges.innerHTML = ranges
+      .map((range, index) => {
+        const first = Number(range.first);
+        const last = Number(range.last ?? first);
+        const codes = first === last ? describeCode(first) : `${describeCode(first)} ... ${describeCode(last)}`;
+        return `
+          <div class="font-editor__range">
+            <code>${codes}</code>
+            ${this._bitmapRangeField(index, 'first', 'First code', first)}
+            ${this._bitmapRangeField(index, 'last', 'Last code', last)}
+            ${this._bitmapRangeField(index, 'width', 'Width', range.width)}
+            ${this._bitmapRangeField(index, 'height', 'Height', range.height)}
+            ${this._bitmapRangeField(index, 'xadvance', 'Advance', range.xadvance)}
+            ${this._bitmapRangeField(index, 'xoffset', 'X offset', range.xoffset ?? 0)}
+            ${this._bitmapRangeField(index, 'yoffset', 'Y offset', range.yoffset ?? 0)}
+          </div>
+        `;
+      })
+      .join('');
+
+    this.statusElements.bitmapRanges.querySelectorAll('[data-bitmap-range]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const index = Number(input.dataset.bitmapRange);
+        const field = input.dataset.bitmapRangeField;
+        this.metadata.ranges[index][field] = Number(input.value);
+        this.markDirty();
+        this.renderPreview().catch(error => this._setStatus(error.message || String(error), 'error'));
+      });
+    });
+  }
+
+  _bitmapNumberField(field, label, value, minimum) {
+    return `
+      <label class="font-editor__bitmapField">
+        <span>${label}</span>
+        <input type="number" min="${minimum}" step="1" value="${Number(value) || 0}" data-bitmap-field="${field}">
+      </label>
+    `;
+  }
+
+  _bitmapRangeField(index, field, label, value) {
+    return `
+      <label class="font-editor__rangeField">
+        <span>${label}</span>
+        <input type="number" step="1" value="${Number(value) || 0}" data-bitmap-range="${index}" data-bitmap-range-field="${field}">
+      </label>
+    `;
+  }
+
+  async _loadBitmapAtlasImage(sourcePath) {
+    const normalizedSource = String(sourcePath).replace(/\\/g, '/');
+    const candidates = [];
+    const addCandidate = (candidate) => {
+      if (!candidate) return;
+      const normalized = window.ProjectPaths?.normalizeStoragePath
+        ? window.ProjectPaths.normalizeStoragePath(candidate)
+        : candidate.replace(/\\/g, '/');
+      if (!candidates.includes(normalized)) candidates.push(normalized);
+    };
+
+    if (window.ProjectPaths?.rebaseManagedPath) {
+      addCandidate(window.ProjectPaths.rebaseManagedPath(normalizedSource, this.path));
+    }
+    addCandidate(normalizedSource);
+
+    const fileManager = window.serviceContainer?.get?.('fileManager');
+    let content = null;
+    let resolvedPath = null;
+    for (const candidate of candidates) {
+      const record = fileManager ? await fileManager.loadFile(candidate) : await window.fileIOService?.loadFile(candidate);
+      if (record) {
+        content = record.content ?? record.fileContent;
+        resolvedPath = candidate;
+        break;
+      }
+    }
+    if (content == null) {
+      throw new Error(`Bitmap font atlas not found: ${sourcePath}`);
+    }
+
+    let source = null;
+    if (content instanceof ArrayBuffer || ArrayBuffer.isView(content)) {
+      const bytes = content instanceof ArrayBuffer
+        ? content
+        : content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength);
+      source = URL.createObjectURL(new Blob([bytes]));
+    } else if (/^(data:|blob:)/.test(content)) {
+      source = content;
+    } else {
+      source = `data:image/png;base64,${content}`;
+    }
+
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error(`Unable to decode bitmap font atlas: ${resolvedPath}`));
+      image.src = source;
+    });
+    return image;
+  }
+
+  _expandBitmapGlyphs(atlasWidth, atlasHeight) {
+    const grid = this.metadata.atlas;
+    if (!grid) throw new Error('Bitmap font metadata is missing its atlas grid.');
+
+    const columns = Number(grid.columns);
+    const cellWidth = Number(grid.cellWidth);
+    const cellHeight = Number(grid.cellHeight);
+    const firstCode = Number(grid.firstCode ?? 0);
+    if (!(columns > 0) || !(cellWidth > 0) || !(cellHeight > 0)) {
+      throw new Error('Bitmap font atlas dimensions must be positive.');
+    }
+    if (columns * cellWidth > atlasWidth) {
+      throw new Error('Bitmap font atlas grid is wider than its source image.');
+    }
+
+    const capacity = columns * Math.floor(atlasHeight / cellHeight);
+    const glyphs = [];
+    for (const range of this.metadata.ranges || []) {
+      const first = Number(range.first);
+      const last = Number(range.last ?? range.first);
+      const width = Number(range.width ?? cellWidth);
+      const height = Number(range.height ?? cellHeight);
+      for (let id = first; id <= last; id += 1) {
+        const index = id - firstCode;
+        if (index < 0 || index >= capacity) {
+          throw new Error(`Bitmap font range includes code ${id} outside the atlas grid.`);
+        }
+        glyphs.push({
+          id,
+          x: (index % columns) * cellWidth,
+          y: Math.floor(index / columns) * cellHeight,
+          width,
+          height,
+          xoffset: Number(range.xoffset ?? 0),
+          yoffset: Number(range.yoffset ?? 0),
+          xadvance: Number(range.xadvance ?? width),
+        });
+      }
+    }
+    if (!glyphs.length) throw new Error('Bitmap font metadata has no glyph ranges.');
+    return glyphs;
   }
 
   _renderWatchPreview(d2Bytes, fntBytes) {
@@ -860,7 +1135,7 @@ class FontEditor extends EditorBase {
   }
 
   _refreshSourceSummary() {
-    const sourcePath = this.metadata.sourceFontPath || 'No source font selected';
+    const sourcePath = this.metadata.sourceAtlasPath || this.metadata.sourceFontPath || 'No source font selected';
     const sourceName = sourcePath.split('/').pop();
     this.statusElements.sourceName.textContent = sourceName || 'No source font selected';
     this.statusElements.sourcePath.textContent = sourcePath;
@@ -901,6 +1176,18 @@ class FontEditor extends EditorBase {
   /** True for .font metadata whose glyphs come from an atlas image. */
   _isBitmapFont() {
     return String(this.metadata?.source || '').toLowerCase() === 'bitmap';
+  }
+
+  _bitmapSampleText() {
+    const codes = new Set();
+    for (const range of this.metadata.ranges || []) {
+      const first = Number(range.first);
+      const last = Number(range.last ?? first);
+      for (let code = first; code <= last; code += 1) codes.add(code);
+    }
+
+    const preferred = '12:48 WORLD 123';
+    return [...preferred].filter(character => codes.has(character.codePointAt(0))).join('') || 'Bitmap font';
   }
 
   getContent() {
