@@ -605,7 +605,8 @@ class LuaSpriteExtensions extends BaseLuaExtension {
 
       // Re-upload palette only when it changes
     const paletteIndex = texHandle.paletteIndex || effectiveSlot || 1;
-    if (paletteIndex !== this._activePaletteIndex || effectiveOffset !== this._activePaletteOffset) {
+    const paletteKey = `${paletteIndex}:${effectiveOffset}`;
+    if (gpu.__retrostudioPaletteKey !== paletteKey) {
       this._activatePalette(paletteIndex, effectiveOffset);
     }
 
@@ -627,8 +628,11 @@ class LuaSpriteExtensions extends BaseLuaExtension {
       y:      posY,
       srcX:   frame.x,
       srcY:   frame.y,
-      srcW:   frame.w,
-      srcH:   frame.h,
+      srcW:   (s.d2f.header.flags & 0x01) ? frame.h : frame.w,
+      srcH:   (s.d2f.header.flags & 0x01) ? frame.w : frame.h,
+      dstW:   frame.w,
+      dstH:   frame.h,
+      srcStorageSpace: !!(s.d2f.header.flags & 0x01),
       scaleX: scaleX * (flipX ? -1 : 1),
       scaleY: scaleY * (flipY ? -1 : 1),
       rotation,
@@ -658,6 +662,7 @@ class LuaSpriteExtensions extends BaseLuaExtension {
     this.gpu.setPaletteOffset(offset);
     this._activePaletteIndex  = index;
     this._activePaletteOffset = offset;
+    this.gpu.__retrostudioPaletteKey = `${index}:${offset}`;
   }
 
   /**

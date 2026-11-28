@@ -45,6 +45,10 @@ class SpriteBuilder extends BaseBuilder {
         textureIndex,
         paletteSlot: textureHeader.paletteIndex,
         paletteOffset: textureHeader.paletteOffset,
+        preRotated: !!(textureHeader.flags & 0x02),
+        textureHeight: textureHeader.flags & 0x02
+          ? textureHeader.width
+          : textureHeader.height,
       });
       console.log(`${tag} Built .d2f: ${d2fBytes.length} bytes (${spriteData.frames.length} frames)`);
 
@@ -295,6 +299,8 @@ class SpriteBuilder extends BaseBuilder {
       paletteOffset: view.getUint8(12),
       flags: view.getUint8(13),
       colorKeyRgb565: view.getUint16(14, true),
+      width: view.getUint16(6, true),
+      height: view.getUint16(8, true),
     };
   }
 

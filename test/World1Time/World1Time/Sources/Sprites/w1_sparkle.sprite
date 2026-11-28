@@ -1,0 +1,21 @@
+{
+  "name": "w1_sparkle",
+  "framesets": [
+    {
+      "path": "Sources/Images/w1_sparkle.frameset"
+    }
+  ],
+  "animations": [
+    {
+      "name": "sparkle",
+      "frameIds": [
+        "0:0",
+        "0:1",
+        "0:2",
+        "0:3"
+      ],
+      "frameDuration": 75,
+      "loop": false
+    }
+  ]
+}

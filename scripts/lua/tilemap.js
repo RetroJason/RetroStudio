@@ -31,6 +31,9 @@ class LuaTileMapExtensions extends BaseLuaExtension {
 
     /** @type {Map<number, object>} textureIndex → GPU texture handle (from D2Canvas.createTexture) */
     this.gpuTextures = new Map();
+    this.pmapEntries = [];
+    this.pmapData = new Uint8Array(0);
+    this.currentPalette = new Uint8Array(256 * 4);
 
     /** @type {D2Canvas|null} GPU renderer reference (set by initGpu) */
     this.gpu = null;
@@ -52,7 +55,13 @@ class LuaTileMapExtensions extends BaseLuaExtension {
   async initialize(luaState) {
     console.log('[LuaTileMap] Initializing tilemap system');
     this.luaState = luaState;
-    this.fileManager = this.gameEmulator?.fileManager || window.runtimeFileManager;
+    this.fileManager = this.gameEmulator?.getService?.('fileManager')
+      || this.gameEmulator?.fileManager
+      || window.runtimeFileManager
+      || null;
+    if (!this.fileManager) {
+      throw new Error('LuaTileMap file manager service is unavailable during initialization');
+    }
   }
 
   /**
@@ -76,6 +85,15 @@ class LuaTileMapExtensions extends BaseLuaExtension {
   setGpu(gpu) {
     this.gpu = gpu;
     console.log('[LuaTileMap] GPU reference set');
+  }
+
+  async initGpu(gpu) {
+    this.setGpu(gpu);
+    this.pmapEntries = [];
+    this.pmapData = new Uint8Array(0);
+    this.currentPalette = new Uint8Array(256 * 4);
+    await this._loadPaletteMap();
+    await this._uploadTextures();
   }
 
   _normalizeLuaArgs(argsLike) {
@@ -166,7 +184,7 @@ class LuaTileMapExtensions extends BaseLuaExtension {
     }
 
     const version = view.getUint8(offset + 4);
-    if (version !== 1) {
+    if (version !== 1 && version !== 2) {
       throw new Error(`D2M unsupported version: ${version}`);
     }
 
@@ -208,11 +226,11 @@ class LuaTileMapExtensions extends BaseLuaExtension {
     const tilesets = [];
     for (let i = 0; i < count; i++) {
       const recOffset = offset + 4 + i * recordSize;
-      if (recOffset + 24 > data.byteLength) {
+      if (recOffset + Math.min(recordSize, 32) > data.byteLength) {
         throw new Error(`D2M tileset record ${i} overflow`);
       }
 
-      tilesets.push({
+      const tileset = {
         firstGid: view.getUint32(recOffset + 0, true),
         tileWidth: view.getUint16(recOffset + 4, true),
         tileHeight: view.getUint16(recOffset + 6, true),
@@ -225,7 +243,19 @@ class LuaTileMapExtensions extends BaseLuaExtension {
         nameStringId: view.getUint16(recOffset + 18, true),
         texturePathStringId: view.getUint16(recOffset + 20, true),
         reserved: view.getUint16(recOffset + 22, true),
-      });
+        uvs: [],
+      };
+      if (header.version >= 2 && recordSize >= 32) {
+        const uvOffset = view.getUint32(recOffset + 24, true);
+        const uvCount = view.getUint16(recOffset + 28, true);
+        for (let uvIndex = 0; uvIndex < uvCount; uvIndex++) {
+          tileset.uvs.push({
+            x: view.getUint16(uvOffset + uvIndex * 4, true),
+            y: view.getUint16(uvOffset + uvIndex * 4 + 2, true),
+          });
+        }
+      }
+      tilesets.push(tileset);
     }
 
     return tilesets;
@@ -396,7 +426,13 @@ class LuaTileMapExtensions extends BaseLuaExtension {
         fileData = encoder.encode(fileData);
       }
 
-      if (!(fileData instanceof Uint8Array) && !ArrayBuffer.isView(fileData)) {
+      if (fileData instanceof ArrayBuffer) {
+        fileData = new Uint8Array(fileData);
+      } else if (ArrayBuffer.isView(fileData)) {
+        fileData = new Uint8Array(fileData.buffer, fileData.byteOffset, fileData.byteLength);
+      }
+
+      if (!(fileData instanceof Uint8Array)) {
         throw new Error('Map file must be binary data');
       }
 
@@ -668,8 +704,8 @@ class LuaTileMapExtensions extends BaseLuaExtension {
     }
 
     const { tileWidth, tileHeight } = map.header;
-    const screenW = 368;
-    const screenH = 448;
+    const screenW = Number(this.gpu.canvas?.width) || 448;
+    const screenH = Number(this.gpu.canvas?.height) || 368;
 
     // Calculate visible tile range to avoid overdraw
     const startTileX = Math.max(0, Math.floor(-offsetX / tileWidth));
@@ -704,12 +740,14 @@ class LuaTileMapExtensions extends BaseLuaExtension {
         }
 
         const gpuTexHandle = this.gpuTextures.get(tileset.textureIndex);
+        const paletteIndex = gpuTexHandle.paletteIndex || 1;
+        const paletteKey = `${paletteIndex}:0`;
+        if (this.pmapEntries.length > 0 && this.gpu.__retrostudioPaletteKey !== paletteKey) {
+          this._activatePalette(paletteIndex, 0);
+        }
 
-        // Calculate source position in tileset texture atlas
-        const col = localIdx % tileset.columns;
-        const row = Math.floor(localIdx / tileset.columns);
-        const srcX = col * tileset.tileWidth + tileset.margin;
-        const srcY = row * tileset.tileHeight + tileset.margin;
+        const uv = tileset.uvs[localIdx];
+        if (!uv) continue;
 
         // Calculate screen position
         const screenX = tx * tileWidth + offsetX;
@@ -719,10 +757,13 @@ class LuaTileMapExtensions extends BaseLuaExtension {
         if (typeof this.gpu.blit === 'function') {
           try {
             this.gpu.blit(gpuTexHandle, {
-              srcX,
-              srcY,
-              srcW: tileset.tileWidth,
-              srcH: tileset.tileHeight,
+              srcX: uv.x,
+              srcY: uv.y,
+              srcW: tileset.tileHeight,
+              srcH: tileset.tileWidth,
+              dstW: tileset.tileWidth,
+              dstH: tileset.tileHeight,
+              srcStorageSpace: true,
               x: screenX,
               y: screenY,
               scale: 1.0,
@@ -734,6 +775,85 @@ class LuaTileMapExtensions extends BaseLuaExtension {
         }
       }
     }
+  }
+
+  _activatePalette(index, offset) {
+    if (index < 1 || index > this.pmapEntries.length || !this.gpu) return;
+    const entry = this.pmapEntries[index - 1];
+    this.currentPalette.fill(0);
+    const source = this.pmapData.subarray(entry.offset, entry.offset + entry.count * 4);
+    this.currentPalette.set(source.subarray(0, Math.min(source.length, 1024)));
+    this.gpu.setPalette(this.currentPalette);
+    this.gpu.setPaletteOffset(offset);
+    this.gpu.__retrostudioPaletteKey = `${index}:${offset}`;
+  }
+
+  async _loadPaletteMap() {
+    const raw = await this._loadBinary(`${this._buildPrefix()}palette_map.pmap`);
+    if (!raw) return;
+    const bytes = new Uint8Array(raw);
+    if (bytes.length < 8
+      || bytes[0] !== 0x50 || bytes[1] !== 0x4D
+      || bytes[2] !== 0x41 || bytes[3] !== 0x50) return;
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const count = view.getUint16(6, true);
+    const chunks = [];
+    let fileOffset = 8;
+    let paletteOffset = 0;
+    for (let index = 0; index < count; index++) {
+      const colorCount = view.getUint16(fileOffset, true);
+      fileOffset += 2;
+      this.pmapEntries.push({ offset: paletteOffset, count: colorCount });
+      const chunk = bytes.slice(fileOffset, fileOffset + colorCount * 4);
+      chunks.push(chunk);
+      paletteOffset += chunk.length;
+      fileOffset += colorCount * 4;
+    }
+    this.pmapData = new Uint8Array(paletteOffset);
+    let writeOffset = 0;
+    for (const chunk of chunks) {
+      this.pmapData.set(chunk, writeOffset);
+      writeOffset += chunk.length;
+    }
+  }
+
+  async _uploadTextures() {
+    const files = await this._listBuildFiles(this._buildPrefix());
+    const d2Paths = files
+      .filter(filePath => /\.d2$/i.test(filePath))
+      .sort((left, right) => left.localeCompare(right));
+    let textureIndex = 0;
+    for (const path of d2Paths) {
+      const raw = await this._loadBinary(path);
+      if (!raw) continue;
+      const bytes = new Uint8Array(raw);
+      if (bytes.length < 32) continue;
+      this.gpuTextures.set(textureIndex++, this.gpu.createTexture(bytes));
+    }
+  }
+
+  _buildPrefix() {
+    return this.gameEmulator?.getService?.('pathResolver')?.getBuildStoragePrefix?.() || 'build/';
+  }
+
+  async _loadBinary(path) {
+    if (!this.fileManager) return null;
+    const record = typeof this.fileManager.loadFile === 'function'
+      ? await this.fileManager.loadFile(path)
+      : this.fileManager.getFile(path);
+    return record?.content ?? record?.fileContent ?? null;
+  }
+
+  async _listBuildFiles(prefix) {
+    if (typeof this.fileManager?.listFiles === 'function') {
+      const files = await this.fileManager.listFiles(prefix);
+      return files.map(file => typeof file === 'string' ? file : (file.path || file.name));
+    }
+
+    const explorer = this.gameEmulator?.projectExplorer;
+    const files = explorer?.GetBuildFiles?.() || [];
+    return files.map(file => file.fullPath || file.path).filter(Boolean);
   }
 
   /**

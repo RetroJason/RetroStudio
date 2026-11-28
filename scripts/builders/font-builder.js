@@ -148,7 +148,7 @@ class FontBuilder extends BaseBuilder {
           binarySize: output.length - 32,
           fntSaved,
           generatedFromSource: true,
-          rotation: 0
+          rotation: 90
         }
       };
 
@@ -301,12 +301,12 @@ class FontBuilder extends BaseBuilder {
         paletteIndex,
         paletteOffset: 0,
       },
-      rotation: 0,
+      rotation: 90,
       compressionType: 'none',
     }, rgba, result.width, result.height);
 
     const pageName = basePath.split('/').pop() + '.png';
-    const fntBytes = generator.toBMFontBinary(result, pageName);
+    const fntBytes = generator.toBMFontBinary(this._preRotateFontResult(result), pageName);
 
     return { d2Bytes, fntBytes, outputPixelFormat, paletteIndex };
   }
@@ -387,7 +387,7 @@ class FontBuilder extends BaseBuilder {
         paletteIndex,
         paletteOffset: 0,
       },
-      rotation: 0,
+      rotation: 90,
       compressionType: 'none',
     }, rgba, width, height);
 
@@ -408,9 +408,26 @@ class FontBuilder extends BaseBuilder {
     };
 
     const pageName = basePath.split('/').pop() + '.png';
-    const fntBytes = new FontAtlasGenerator().toBMFontBinary(result, pageName);
+    const fntBytes = new FontAtlasGenerator().toBMFontBinary(
+      this._preRotateFontResult(result),
+      pageName
+    );
 
     return { d2Bytes, fntBytes, outputPixelFormat, paletteIndex };
+  }
+
+  _preRotateFontResult(result) {
+    const atlasHeight = result.height;
+    return {
+      ...result,
+      width: atlasHeight,
+      height: result.width,
+      glyphs: result.glyphs.map(glyph => ({
+        ...glyph,
+        x: atlasHeight - (glyph.y + glyph.height),
+        y: glyph.x,
+      })),
+    };
   }
 
   /**

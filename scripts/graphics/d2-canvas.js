@@ -188,6 +188,7 @@ uniform int   u_colorKey;       // RGB565 color key (-1 = disabled)
 uniform bool  u_filter;         // true = bilinear, false = nearest
 uniform bool  u_aa;             // true = 4× SSAA
 uniform bool  u_preRotated;     // true = texture stored rotated 90° CW
+uniform bool  u_storageSource;  // source UVs are already in stored orientation
 uniform vec4  u_tint;           // RGBA tint multiplier (default white)
 
 out vec4 fragColor;
@@ -474,7 +475,12 @@ void main() {
   vec2 uv01 = (local - u_dstPos) / u_dstSize;
 
   // Map [0..1] → source UV sub-rect
-  vec2 uv = u_srcUV0 + uv01 * (u_srcUV1 - u_srcUV0);
+  vec2 uv;
+  if (u_storageSource) {
+    uv = u_srcUV0 + vec2(1.0 - uv01.y, uv01.x) * (u_srcUV1 - u_srcUV0);
+  } else {
+    uv = u_srcUV0 + uv01 * (u_srcUV1 - u_srcUV0);
+  }
 
   // Discard if outside source
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
@@ -834,9 +840,9 @@ class D2Canvas {
     const filter = opts.filter === 'bilinear';
     const aa     = !!opts.aa;
 
-    // Logical dimensions (for pre-rotated textures, display is swapped)
-    const logW = tex.preRotated ? tex.height : tex.width;
-    const logH = tex.preRotated ? tex.width  : tex.height;
+    const storageSource = !!opts.srcStorageSpace;
+    const logW = storageSource ? tex.width : (tex.preRotated ? tex.height : tex.width);
+    const logH = storageSource ? tex.height : (tex.preRotated ? tex.width : tex.height);
 
     // Source rect in logical texel coords → UV [0..1]
     const srcX = opts.srcX ?? 0;
@@ -848,8 +854,8 @@ class D2Canvas {
     const u1 = (srcX + srcW) / logW;
     const v1 = (srcY + srcH) / logH;
 
-    const dstW = srcW * scaleX;
-    const dstH = srcH * scaleY;
+    const dstW = (opts.dstW ?? srcW) * scaleX;
+    const dstH = (opts.dstH ?? srcH) * scaleY;
     const cw = this.canvas.width;
     const ch = this.canvas.height;
 
@@ -881,7 +887,8 @@ class D2Canvas {
     gl.uniform1i(u.u_colorKey, tex.colorKey ?? this._colorKey);
     gl.uniform1i(u.u_filter, filter ? 1 : 0);
     gl.uniform1i(u.u_aa, aa ? 1 : 0);
-    gl.uniform1i(u.u_preRotated, tex.preRotated ? 1 : 0);
+    gl.uniform1i(u.u_preRotated, tex.preRotated && !storageSource ? 1 : 0);
+    gl.uniform1i(u.u_storageSource, storageSource ? 1 : 0);
 
     // Tint color (0x00RRGGBB → vec4)
     const tint = opts.tint ?? 0x00FFFFFF;
@@ -941,7 +948,7 @@ class D2Canvas {
       'u_rotation', 'u_pivot',
       'u_texData', 'u_palette', 'u_format', 'u_texWidth', 'u_texHeight',
       'u_texStride', 'u_palOffset', 'u_colorKey', 'u_filter', 'u_aa',
-      'u_preRotated', 'u_tint',
+      'u_preRotated', 'u_storageSource', 'u_tint',
     ];
     for (const n of names) this._uloc[n] = this.gl.getUniformLocation(this._program, n);
   }

@@ -1,0 +1,26 @@
+{
+  "name": "w1_prize_block",
+  "framesets": [
+    {
+      "path": "Sources/Images/w1_prize_block.frameset"
+    }
+  ],
+  "animations": [
+    {
+      "name": "blk_idle",
+      "frameIds": [
+        "0:0"
+      ],
+      "frameDuration": 200,
+      "loop": false
+    },
+    {
+      "name": "blk_hit",
+      "frameIds": [
+        "0:1"
+      ],
+      "frameDuration": 200,
+      "loop": false
+    }
+  ]
+}

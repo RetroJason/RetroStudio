@@ -17,7 +17,7 @@ console.log('[D2Sprite] Library loading');
 
 const D2F_MAGIC = 'D2FA';      // Frame atlas magic
 const D2S_MAGIC = 'D2SP';      // Sprite magic
-const D2F_VERSION = 1;
+const D2F_VERSION = 2;
 const D2S_VERSION = 1;
 
 const D2F_HEADER_SIZE = 16;    // bytes
@@ -87,7 +87,7 @@ class D2Sprite {
     bytes[2] = 0x46; // 'F'
     bytes[3] = 0x41; // 'A'
     view.setUint8(4, D2F_VERSION);
-    view.setUint8(5, 0);                          // flags
+    view.setUint8(5, opts.preRotated ? 0x01 : 0); // bit 0 = storage coordinates
     view.setUint16(6, frameCount, true);           // frame_count
     view.setUint16(8, textureIndex, true);         // texture_index
     view.setUint8(10, paletteSlot);                // palette_slot
@@ -101,9 +101,19 @@ class D2Sprite {
 
       const w = f.w || 0;
       const h = f.h || 0;
+      let x = f.x || 0;
+      let y = f.y || 0;
+      if (opts.preRotated) {
+        const textureHeight = Number(opts.textureHeight);
+        if (!Number.isInteger(textureHeight) || textureHeight < y + h) {
+          throw new Error(`D2F build failed: pre-rotated texture height is invalid (${opts.textureHeight})`);
+        }
+        x = textureHeight - ((f.y || 0) + h);
+        y = f.x || 0;
+      }
 
-      view.setUint16(off + 0,  f.x || 0, true);   // x
-      view.setUint16(off + 2,  f.y || 0, true);   // y
+      view.setUint16(off + 0, x, true);              // storage x
+      view.setUint16(off + 2, y, true);              // storage y
       view.setUint16(off + 4,  w, true);           // w
       view.setUint16(off + 6,  h, true);           // h
       view.setInt16(off + 8,   Math.round(w / 2), true);  // center_x (default: center)

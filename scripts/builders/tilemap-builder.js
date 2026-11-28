@@ -69,6 +69,42 @@ class TilemapBuilder extends BaseBuilder {
   }
 
   normalizeMap(mapData, filePath) {
+    if (!mapData.map
+      && Number.isFinite(Number(mapData.width))
+      && Array.isArray(mapData.layers)
+      && Array.isArray(mapData.tilesets)) {
+      mapData = {
+        map: {
+          width: mapData.width,
+          height: mapData.height,
+          tileWidth: mapData.tilewidth,
+          tileHeight: mapData.tileheight,
+          orientation: mapData.orientation,
+        },
+        layers: mapData.layers
+          .filter(layer => layer?.type !== 'objectgroup' && Array.isArray(layer.data))
+          .map(layer => ({
+            name: layer.name,
+            width: layer.width,
+            height: layer.height,
+            visible: layer.visible !== false,
+            locked: !!layer.locked,
+            opacity: layer.opacity,
+            data: layer.data,
+          })),
+        tilesets: mapData.tilesets.map(tileset => ({
+          ...tileset,
+          firstGid: tileset.firstGid || tileset.firstgid,
+          tileWidth: tileset.tilewidth,
+          tileHeight: tileset.tileheight,
+          tileCount: tileset.tilecount,
+          image: tileset.image
+            ? (typeof tileset.image === 'string' ? { source: tileset.image } : tileset.image)
+            : null,
+        })),
+      };
+    }
+
     if (!mapData.map || !Array.isArray(mapData.layers) || !Array.isArray(mapData.tilesets)) {
       throw new Error('Tilemap JSON must include map, layers, and tilesets');
     }
@@ -100,13 +136,18 @@ class TilemapBuilder extends BaseBuilder {
       .map((tsRaw) => this.normalizeTileset(tsRaw, filePath, d2Paths, pushString))
       .sort((a, b) => a.firstGid - b.firstGid);
 
-    const layerCellCount = map.width * map.height;
     const layers = mapData.layers
       .filter((layer) => Array.isArray(layer?.data))
       .map((layerRaw) => {
-        const data = new Uint32Array(layerCellCount);
+        const layerWidth = this.toU16(Number(layerRaw.width || map.width), 'layer.width');
+        const layerHeight = this.toU16(Number(layerRaw.height || map.height), 'layer.height');
+        const expectedCells = layerWidth * layerHeight;
+        if (layerRaw.data.length !== expectedCells) {
+          throw new Error(`Tile layer '${layerRaw.name || 'Layer'}' has ${layerRaw.data.length} cells; expected ${expectedCells}`);
+        }
+        const data = new Uint32Array(expectedCells);
         const src = layerRaw.data;
-        for (let i = 0; i < layerCellCount; i++) {
+        for (let i = 0; i < expectedCells; i++) {
           const value = Number(src[i] || 0);
           data[i] = this.toU32(value >>> 0, `layer[${layerRaw.name || '?'}].data[${i}]`);
         }
@@ -114,8 +155,8 @@ class TilemapBuilder extends BaseBuilder {
         return {
           nameStrId: pushString(String(layerRaw.name || 'Layer')),
           flags,
-          width: map.width,
-          height: map.height,
+          width: layerWidth,
+          height: layerHeight,
           data,
         };
       });
@@ -145,6 +186,8 @@ class TilemapBuilder extends BaseBuilder {
     const spacing = this.toU8(Number(tsRaw.spacing || 0), 'tileset.spacing');
     const margin = this.toU8(Number(tsRaw.margin || 0), 'tileset.margin');
     const name = String(tsRaw.name || 'tileset');
+    const rows = columns > 0 ? Math.ceil(tileCount / columns) : 0;
+    const imageHeight = rows * tileHeight + Math.max(0, rows - 1) * spacing + margin * 2;
 
     const textureRefSource = this.getTilesetTextureRef(tsRaw, filePath);
     let textureBuildPath = '';
@@ -170,6 +213,11 @@ class TilemapBuilder extends BaseBuilder {
       margin,
       textureIndex,
       flags,
+      uvs: Array.from({ length: tileCount }, (_, index) => {
+        const x = margin + (index % columns) * (tileWidth + spacing);
+        const y = margin + Math.floor(index / columns) * (tileHeight + spacing);
+        return { x: imageHeight - (y + tileHeight), y: x };
+      }),
       nameStrId: pushString(name),
       texturePathStrId: textureBuildPath ? pushString(textureBuildPath) : 0xFFFF,
     };
@@ -238,7 +286,7 @@ class TilemapBuilder extends BaseBuilder {
     out[1] = 0x32; // 2
     out[2] = 0x4D; // M
     out[3] = 0x50; // P
-    out[4] = 1;    // format version
+    out[4] = 2;    // storage-coordinate UV tables
     out[5] = normalized.orientationCode;
     out[6] = 0; // flags
     out[7] = 0; // reserved
@@ -275,13 +323,16 @@ class TilemapBuilder extends BaseBuilder {
   }
 
   buildTilesetChunk(tilesets) {
-    const recordSize = 24;
-    const bytes = new Uint8Array(4 + tilesets.length * recordSize);
+    const recordSize = 32;
+    const recordBytes = 4 + tilesets.length * recordSize;
+    const uvBytes = tilesets.reduce((sum, ts) => sum + ts.uvs.length * 4, 0);
+    const bytes = new Uint8Array(recordBytes + uvBytes);
     const view = new DataView(bytes.buffer);
 
     view.setUint16(0, this.toU16(tilesets.length, 'tileset count'), true);
     view.setUint16(2, recordSize, true);
 
+    let uvCursor = recordBytes;
     for (let i = 0; i < tilesets.length; i++) {
       const ts = tilesets[i];
       const base = 4 + i * recordSize;
@@ -297,6 +348,14 @@ class TilemapBuilder extends BaseBuilder {
       view.setUint16(base + 18, ts.nameStrId, true);
       view.setUint16(base + 20, ts.texturePathStrId, true);
       view.setUint16(base + 22, 0, true);
+      view.setUint32(base + 24, 40 + uvCursor, true);
+      view.setUint16(base + 28, ts.uvs.length, true);
+      view.setUint16(base + 30, 0, true);
+      for (const uv of ts.uvs) {
+        view.setUint16(uvCursor + 0, uv.x, true);
+        view.setUint16(uvCursor + 2, uv.y, true);
+        uvCursor += 4;
+      }
     }
 
     return bytes;

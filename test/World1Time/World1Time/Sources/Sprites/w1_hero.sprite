@@ -1,0 +1,66 @@
+{
+  "name": "w1_hero",
+  "framesets": [
+    {
+      "path": "Sources/Images/w1_hero.frameset"
+    }
+  ],
+  "animations": [
+    {
+      "name": "h_idl_r",
+      "frameIds": [
+        "0:0",
+        "0:1"
+      ],
+      "frameDuration": 450,
+      "loop": true
+    },
+    {
+      "name": "h_idl_l",
+      "frameIds": [
+        "0:2",
+        "0:3"
+      ],
+      "frameDuration": 450,
+      "loop": true
+    },
+    {
+      "name": "h_run_r",
+      "frameIds": [
+        "0:4",
+        "0:5",
+        "0:6",
+        "0:7"
+      ],
+      "frameDuration": 85,
+      "loop": true
+    },
+    {
+      "name": "h_run_l",
+      "frameIds": [
+        "0:8",
+        "0:9",
+        "0:10",
+        "0:11"
+      ],
+      "frameDuration": 85,
+      "loop": true
+    },
+    {
+      "name": "h_jmp_r",
+      "frameIds": [
+        "0:12"
+      ],
+      "frameDuration": 200,
+      "loop": false
+    },
+    {
+      "name": "h_jmp_l",
+      "frameIds": [
+        "0:13"
+      ],
+      "frameDuration": 200,
+      "loop": false
+    }
+  ]
+}

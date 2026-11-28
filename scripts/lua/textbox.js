@@ -491,7 +491,8 @@ class LuaTextBoxExtensions extends BaseLuaExtension {
       : (fontAsset.paletteSlot || 1);
     const paletteOffset = fontAsset.paletteOffset || 0;
 
-    if (paletteIndex !== this._activePaletteIndex || paletteOffset !== this._activePaletteOffset) {
+    const paletteKey = `${paletteIndex}:${paletteOffset}`;
+    if (gpu.__retrostudioPaletteKey !== paletteKey) {
       this._activatePalette(paletteIndex, paletteOffset);
     }
 
@@ -516,8 +517,11 @@ class LuaTextBoxExtensions extends BaseLuaExtension {
           y: glyphY,
           srcX: chInfo.x,
           srcY: chInfo.y,
-          srcW: chInfo.width,
-          srcH: chInfo.height,
+          srcW: fontAsset.storageCoordinates ? chInfo.height : chInfo.width,
+          srcH: fontAsset.storageCoordinates ? chInfo.width : chInfo.height,
+          dstW: chInfo.width,
+          dstH: chInfo.height,
+          srcStorageSpace: fontAsset.storageCoordinates,
           scaleX: scaleX,
           scaleY: scaleY,
           rotation: tb._rotation || 0,
@@ -554,6 +558,7 @@ class LuaTextBoxExtensions extends BaseLuaExtension {
     this.gpu.setPaletteOffset(offset);
     this._activePaletteIndex = index;
     this._activePaletteOffset = offset;
+    this.gpu.__retrostudioPaletteKey = `${index}:${offset}`;
   }
 
   async _loadPaletteMap() {
@@ -632,6 +637,7 @@ class LuaTextBoxExtensions extends BaseLuaExtension {
           // Read D2TX header for palette info
           let paletteSlot = 1;
           let paletteOffset = 0;
+          let storageCoordinates = false;
           const d2Raw = await this._loadBinary(d2Path);
           if (d2Raw) {
             const d2Bytes = new Uint8Array(d2Raw);
@@ -641,6 +647,7 @@ class LuaTextBoxExtensions extends BaseLuaExtension {
               const d2View = new DataView(d2Bytes.buffer, d2Bytes.byteOffset, d2Bytes.byteLength);
               paletteSlot = d2View.getUint16(10, true) || 1;
               paletteOffset = d2Bytes[12] || 0;
+              storageCoordinates = (d2Bytes[13] & 0x02) !== 0;
             }
           }
 
@@ -651,6 +658,7 @@ class LuaTextBoxExtensions extends BaseLuaExtension {
             font,
             paletteSlot,
             paletteOffset,
+            storageCoordinates,
           });
 
           console.log(`[LuaTextBox] Loaded font asset: "${fontName}" (${font.characters.size} chars, ${font.kerning.size} kerning pairs)`);

@@ -89,6 +89,16 @@ function loadTileMapRuntime() {
   return new TileMap({ allocateRenderOrder: () => 1, getService: () => null });
 }
 
+function loadRuntimeArchiveFileManager() {
+  global.window = global.window || {};
+  const source = fs.readFileSync(
+    path.resolve(__dirname, '..', 'game-emulator', 'embedded-runtime-player.js'),
+    'utf8'
+  );
+  const factory = new Function('window', `${source}\n;return RuntimeArchiveFileManager;`);
+  return factory(global.window);
+}
+
 /**
  * pico8.js carries a SECOND, independent D2M reader: an imported cart's map is
  * decoded to sprite indices there rather than through lua/tilemap.js. Nothing
@@ -116,6 +126,7 @@ function loadPico8Runtime() {
 const TilemapBuilder = loadTilemapBuilder();
 const runtime = loadTileMapRuntime();
 const pico8 = loadPico8Runtime();
+const RuntimeArchiveFileManager = loadRuntimeArchiveFileManager();
 
 /**
  * A map with deliberately awkward shape: two layers so the second layer's cell
@@ -190,7 +201,7 @@ test('header survives the round trip', () => {
   const { header } = parseD2m(bytes);
 
   assert.strictEqual(header.magic, 'D2MP');
-  assert.strictEqual(header.version, 1);
+  assert.strictEqual(header.version, 2);
   assert.strictEqual(header.mapWidth, 5);
   assert.strictEqual(header.mapHeight, 4);
   assert.strictEqual(header.tileWidth, 16);
@@ -208,6 +219,7 @@ test('tileset records survive the round trip', () => {
   assert.strictEqual(tilesets[1].firstGid, 33);
   assert.strictEqual(tilesets[0].tileWidth, 16);
   assert.strictEqual(tilesets[0].columns, 8);
+  assert.deepStrictEqual(tilesets[0].uvs[0], { x: 48, y: 0 });
   assert.strictEqual(strings[tilesets[0].nameStringId], 'ground');
   assert.strictEqual(strings[tilesets[1].nameStringId], 'overlay');
   assert.strictEqual(strings[tilesets[0].texturePathStringId], TEXTURE_BUILD);
@@ -286,6 +298,55 @@ test('a tileset referencing an unbuilt texture is a clear error', () => {
   assert.throws(() => buildD2m(source), /was not found/);
 });
 
+test('runtime archive ArrayBuffers load through the synchronous TileMap API', () => {
+  const { bytes } = buildD2m(makeSourceMap());
+  const fileManager = new RuntimeArchiveFileManager([
+    { path: 'Maps/level.d2m', bytes },
+  ]);
+  runtime.fileManager = fileManager;
+  const handle = runtime.Load('Maps/level.d2m');
+  assert.deepStrictEqual(runtime.GetDimensions(handle), [5, 4]);
+});
+
+test('native Tiled JSON maps are normalized before building', () => {
+  const source = {
+    width: 2,
+    height: 2,
+    tilewidth: 16,
+    tileheight: 16,
+    orientation: 'orthogonal',
+    tilesets: [{
+      firstgid: 1,
+      tilewidth: 16,
+      tileheight: 16,
+      tilecount: 32,
+      columns: 8,
+      image: 'tiles.texture',
+    }],
+    layers: [{
+      name: 'Ground',
+      width: 2,
+      height: 2,
+      visible: true,
+      opacity: 1,
+      data: [1, 2, 3, 4],
+    }],
+  };
+
+  const { bytes, normalized } = buildD2m(source);
+  const parsed = parseD2m(bytes);
+  assert.strictEqual(normalized.map.width, 2);
+  assert.strictEqual(parsed.layers[0].width, 2);
+  assert.deepStrictEqual(Array.from(parsed.layers[0].cellData), [1, 2, 3, 4]);
+});
+
+test('layer cell counts must match their declared dimensions', () => {
+  const source = makeSourceMap();
+  source.mapData.layers[0].width = 4;
+  source.mapData.layers[0].height = 4;
+  assert.throws(() => buildD2m(source), /expected 16/);
+});
+
 /* ── draw path ──────────────────────────────────────────────────────────
    The renderer has to turn a cell value back into "which tileset, which tile
    in its atlas". That resolution is by firstGid; getting it wrong shifts every
@@ -324,8 +385,8 @@ test('the draw path resolves a tile through its tileset firstGid', () => {
   assert.strictEqual(blits.length, 1, 'exactly one tile should draw');
   // gid 3 in a tileset with firstGid 1 is local tile 2, which in an 8-column
   // atlas of 16px tiles sits at column 2 of row 0.
-  assert.strictEqual(blits[0].srcX, 2 * 16);
-  assert.strictEqual(blits[0].srcY, 0);
+  assert.strictEqual(blits[0].srcX, 48);
+  assert.strictEqual(blits[0].srcY, 2 * 16);
 });
 
 test('the draw path selects the correct tileset for a high gid', () => {
@@ -341,8 +402,8 @@ test('the draw path selects the correct tileset for a high gid', () => {
 
   assert.strictEqual(blits.length, 1);
   // gid 34 belongs to the second tileset (firstGid 33), local tile 1.
-  assert.strictEqual(blits[0].srcX, 1 * 16);
-  assert.strictEqual(blits[0].srcY, 0);
+  assert.strictEqual(blits[0].srcX, 48);
+  assert.strictEqual(blits[0].srcY, 1 * 16);
 });
 
 test('orientation bits do not change which tile the draw path picks', () => {
@@ -361,8 +422,8 @@ test('orientation bits do not change which tile the draw path picks', () => {
   const blits = captureBlits(parseD2m(bytes), 0);
 
   assert.strictEqual(blits.length, 1, 'a flipped tile must still draw');
-  assert.strictEqual(blits[0].srcX, 2 * 16, 'flag bits must not shift the source rect');
-  assert.strictEqual(blits[0].srcY, 0);
+  assert.strictEqual(blits[0].srcX, 48, 'flag bits must not shift the source rect');
+  assert.strictEqual(blits[0].srcY, 2 * 16);
 });
 
 test('a hidden layer draws nothing', () => {
