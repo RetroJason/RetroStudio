@@ -151,8 +151,8 @@ class TilemapGLRenderer {
     const tileW = map.tileWidth;
     const tileH = map.tileHeight;
 
-    const viewLeft = this.viewportX / this.zoom;
-    const viewTop = this.viewportY / this.zoom;
+    const viewLeft = this.viewportX;
+    const viewTop = this.viewportY;
     const viewRight = viewLeft + this.viewportWidth / this.zoom;
     const viewBottom = viewTop + this.viewportHeight / this.zoom;
 
@@ -208,12 +208,15 @@ class TilemapGLRenderer {
         // Calculate local tile ID within tileset
         const localId = gid - tileset.firstGid;
         if (localId < 0) continue;
-        const tilesPerRow = Math.ceil(tileset.imageWidth / tileW);
+        const tilesPerRow = Number(tileset.columns)
+          || Math.floor((tileset.imageWidth - (tileset.margin || 0) * 2 + (tileset.spacing || 0))
+            / (tileW + (tileset.spacing || 0)));
+        if (!tilesPerRow) continue;
         const col = localId % tilesPerRow;
         const row = Math.floor(localId / tilesPerRow);
 
-        const srcX = col * tileW;
-        const srcY = row * tileH;
+        const srcX = (tileset.margin || 0) + col * (tileW + (tileset.spacing || 0));
+        const srcY = (tileset.margin || 0) + row * (tileH + (tileset.spacing || 0));
 
         // Screen position
         const screenX = (tx * tileW - this.viewportX) * this.zoom;

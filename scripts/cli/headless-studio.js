@@ -37,6 +37,7 @@ const STUDIO_BUILD_SCRIPTS = [
   'scripts/graphics/d2-file.js',
   'scripts/graphics/d2-sprite.js',
   'scripts/tilemap/gid.js',
+  'scripts/tilemap/tilemap-compiler.js',
   'scripts/file-io-service.js',
   'scripts/services/file-manager.js',
   'scripts/services/rwp-service.js',

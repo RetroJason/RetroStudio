@@ -103,6 +103,11 @@ class LuaInputExtensions extends BaseLuaExtension {
     return this._requireInputManager('GetKeysReleased').getKeysReleased();
   }
 
+  GetTouch() {
+    const touch = this._requireInputManager('GetTouch').getTouch();
+    return [touch.down, touch.x, touch.y];
+  }
+
   /**
    * Check if a specific key is held
    * Lua usage: Input.IsKeyHeld(Input.Buttons.A)

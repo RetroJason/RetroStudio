@@ -33,7 +33,7 @@ and the registered builders) under Node 22+, with no browser:
 ```bash
 node scripts/cli/build-project.js <projectDir> [--out <dir>] [--keep-build] [--verbose]
 # e.g.
-node scripts/cli/build-project.js test/World1Time/World1Time --out test/World1Time
+node scripts/cli/build-project.js ../../../lua/watchfaces/World1Time/World1Time --out ../../../lua/watchfaces/World1Time
 ```
 
 - `<projectDir>` is a project folder in the IDE layout (`<Project>/Sources/...`); its

@@ -277,7 +277,7 @@ test('a map with no wang data reports no wang chunk', () => {
   assert.strictEqual(header.wangOffset, 0);
 });
 
-test('wang blocks survive the round trip', () => {
+test('legacy wang blocks survive the round trip', () => {
   const source = makeSourceMap();
   source.mapData.tilesets[0].retroWangBlocks = [
     { name: 'grass', colors: [1, 2], tiles: [{ localId: 0, wangid: [1, 1, 1, 1, 1, 1, 1, 1] }] },
@@ -290,6 +290,61 @@ test('wang blocks survive the round trip', () => {
   assert.ok(Array.isArray(wang), 'wang payload should be an array');
   assert.strictEqual(wang[0].firstGid, 1);
   assert.strictEqual(wang[0].blocks[0].name, 'grass');
+});
+
+test('Tiled wangsets and tile animations survive the round trip', () => {
+  const source = makeSourceMap();
+  source.mapData.tilesets[0].wangsets = [{
+    name: 'Ground',
+    type: 'corner',
+    colors: [
+      { name: '', color: '#000000', tile: -1 },
+      { name: 'Grass', color: '#00ff00', tile: 0, probability: 1 },
+    ],
+    tiles: {
+      0: [1, 1, 1, 1, 1, 1, 1, 1],
+    },
+  }];
+  source.mapData.tilesets[0].tiles = {
+    0: {
+      animation: [
+        { tileId: 0, duration: 100 },
+        { tileId: 1, duration: 250 },
+      ],
+    },
+  };
+
+  const { bytes } = buildD2m(source);
+  const { wang } = parseD2m(bytes);
+
+  assert.strictEqual(wang[0].wangsets[0].name, 'Ground');
+  assert.strictEqual(wang[0].wangsets[0].type, 'corner');
+  assert.deepStrictEqual(wang[0].wangsets[0].tiles[0], [1, 1, 1, 1, 1, 1, 1, 1]);
+  assert.deepStrictEqual(wang[0].tiles[0].animation, [
+    { tileId: 0, duration: 100 },
+    { tileId: 1, duration: 250 },
+  ]);
+});
+
+test('tileset image dimensions supply columns and tile count', () => {
+  const source = makeSourceMap();
+  delete source.mapData.tilesets[0].columns;
+  delete source.mapData.tilesets[0].tileCount;
+  source.mapData.tilesets[0].image = { source: 'tiles.texture', width: 128, height: 64 };
+
+  const { normalized } = buildD2m(source);
+  assert.strictEqual(normalized.tilesets[0].columns, 8);
+  assert.strictEqual(normalized.tilesets[0].tileCount, 32);
+});
+
+test('tileset UVs honor margin and spacing', () => {
+  const source = makeSourceMap();
+  source.mapData.tilesets[0].margin = 2;
+  source.mapData.tilesets[0].spacing = 1;
+
+  const { normalized } = buildD2m(source);
+  assert.deepStrictEqual(normalized.tilesets[0].uvs[0], { x: 53, y: 2 });
+  assert.deepStrictEqual(normalized.tilesets[0].uvs[1], { x: 53, y: 19 });
 });
 
 test('a tileset referencing an unbuilt texture is a clear error', () => {
@@ -406,7 +461,7 @@ test('the draw path selects the correct tileset for a high gid', () => {
   assert.strictEqual(blits[0].srcY, 1 * 16);
 });
 
-test('orientation bits do not change which tile the draw path picks', () => {
+test('orientation bits fail at build instead of silently changing artwork', () => {
   const TMX_FLIP_H = 0x80000000;
   const source = makeSourceMap();
   const cells = 5 * 4;
@@ -418,12 +473,7 @@ test('orientation bits do not change which tile the draw path picks', () => {
     },
   ];
 
-  const { bytes } = buildD2m(source);
-  const blits = captureBlits(parseD2m(bytes), 0);
-
-  assert.strictEqual(blits.length, 1, 'a flipped tile must still draw');
-  assert.strictEqual(blits[0].srcX, 48, 'flag bits must not shift the source rect');
-  assert.strictEqual(blits[0].srcY, 2 * 16);
+  assert.throws(() => buildD2m(source), /flip\/rotation flags/);
 });
 
 test('a hidden layer draws nothing', () => {

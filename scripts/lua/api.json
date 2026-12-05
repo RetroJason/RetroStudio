@@ -1041,6 +1041,13 @@
       "description": "Keyboard and mouse input functions",
       "functions": [
         {
+          "name": "GetTouch",
+          "description": "Returns whether the screen is touched and its display-pixel coordinates",
+          "parameters": [],
+          "returns": {"type": "boolean, int32, int32", "description": "Touch down, x, and y"},
+          "example": "local down, x, y = Input.GetTouch()"
+        },
+        {
           "name": "GetKeysHeld",
           "description": "Returns a bit array of keys currently held",
           "parameters": [],

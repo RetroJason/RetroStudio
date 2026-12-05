@@ -15,6 +15,9 @@ class GameInputManager {
     
     // Previous frame state for calculating pressed/released
     this.previousKeys = 0;
+    this.touch = { down: false, x: 0, y: 0 };
+    this.touchPointerId = null;
+    this.touchReleasePending = false;
     
     // Key mappings based on the Lua interface
     this.buttonMap = {
@@ -75,6 +78,9 @@ class GameInputManager {
     this.boundFocus = this.handleFocus.bind(this);
     this.boundBlur = this.handleBlur.bind(this);
     this.boundClick = this.handleClick.bind(this);
+    this.boundPointerDown = this.handlePointerDown.bind(this);
+    this.boundPointerMove = this.handlePointerMove.bind(this);
+    this.boundPointerUp = this.handlePointerUp.bind(this);
     
     console.log('[GameInputManager] Initialized with button mappings:', this.buttonMap);
   }
@@ -90,6 +96,8 @@ class GameInputManager {
     }
     
     this.gameCanvas = canvas;
+    this.previousTouchAction = canvas.style.touchAction;
+    canvas.style.touchAction = 'none';
     console.log('[GameInputManager] Initializing with canvas:', canvas.id || 'unnamed');
     
     // Make canvas focusable
@@ -138,6 +146,11 @@ class GameInputManager {
     this.gameCanvas.addEventListener('focus', this.boundFocus);
     this.gameCanvas.addEventListener('blur', this.boundBlur);
     this.gameCanvas.addEventListener('click', this.boundClick);
+    this.gameCanvas.addEventListener('pointerdown', this.boundPointerDown);
+    this.gameCanvas.addEventListener('pointermove', this.boundPointerMove);
+    this.gameCanvas.addEventListener('pointerup', this.boundPointerUp);
+    this.gameCanvas.addEventListener('pointercancel', this.boundPointerUp);
+    this.gameCanvas.addEventListener('lostpointercapture', this.boundPointerUp);
     
     // Key events on window in the capture phase so editor/UI handlers do not
     // consume game input before the emulator sees it.
@@ -157,6 +170,11 @@ class GameInputManager {
       this.gameCanvas.removeEventListener('focus', this.boundFocus);
       this.gameCanvas.removeEventListener('blur', this.boundBlur);
       this.gameCanvas.removeEventListener('click', this.boundClick);
+      this.gameCanvas.removeEventListener('pointerdown', this.boundPointerDown);
+      this.gameCanvas.removeEventListener('pointermove', this.boundPointerMove);
+      this.gameCanvas.removeEventListener('pointerup', this.boundPointerUp);
+      this.gameCanvas.removeEventListener('pointercancel', this.boundPointerUp);
+      this.gameCanvas.removeEventListener('lostpointercapture', this.boundPointerUp);
     }
     
     window.removeEventListener('keydown', this.boundKeyDown, true);
@@ -214,6 +232,41 @@ class GameInputManager {
       console.log('[GameInputManager] Canvas clicked - requesting focus');
       this.gameCanvas.focus();
     }
+  }
+
+  updateTouchPosition(event) {
+    const rect = this.gameCanvas.getBoundingClientRect();
+    if (!rect.width || !rect.height || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+    this.touch.x = Math.max(0, Math.min(this.gameCanvas.width - 1,
+      Math.floor((event.clientX - rect.left) * this.gameCanvas.width / rect.width)));
+    this.touch.y = Math.max(0, Math.min(this.gameCanvas.height - 1,
+      Math.floor((event.clientY - rect.top) * this.gameCanvas.height / rect.height)));
+  }
+
+  handlePointerDown(event) {
+    if (this.touchPointerId !== null || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    if (!this.isCanvasFocused()) this.gameCanvas.focus();
+    this.updateTouchPosition(event);
+    this.touch.down = true;
+    this.touchReleasePending = false;
+    this.touchPointerId = event.pointerId;
+    this.gameCanvas.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  handlePointerMove(event) {
+    if (event.pointerId === this.touchPointerId) this.updateTouchPosition(event);
+  }
+
+  handlePointerUp(event) {
+    if (event.pointerId !== this.touchPointerId) return;
+    this.updateTouchPosition(event);
+    this.touchPointerId = null;
+    this.touchReleasePending = true;
+  }
+
+  getTouch() {
+    return { ...this.touch };
   }
   
   /**
@@ -367,6 +420,10 @@ class GameInputManager {
    * Finalize a frame after the game update has consumed edge-triggered input.
    */
   endFrame() {
+    if (this.touchReleasePending) {
+      this.touch.down = false;
+      this.touchReleasePending = false;
+    }
     this.frameKeys.pressed = 0;
     this.frameKeys.released = 0;
   }
@@ -467,6 +524,10 @@ class GameInputManager {
     this.removeEventListeners();
     this.hideInputIndicator();
     this.clearKeyStates();
+    if (this.gameCanvas) this.gameCanvas.style.touchAction = this.previousTouchAction;
+    this.touch.down = false;
+    this.touchPointerId = null;
+    this.touchReleasePending = false;
     this.gameCanvas = null;
     this.isActive = false;
     console.log('[GameInputManager] Destroyed');

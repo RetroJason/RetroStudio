@@ -30,6 +30,8 @@ class TilemapBuilder extends BaseBuilder {
           height: normalized.map.height,
           layerCount: normalized.layers.length,
           tilesetCount: normalized.tilesets.length,
+          buildProfile: normalized.buildProfile,
+          compilerReport: normalized.compilerReport,
           binarySize: bytes.length,
         },
       };
@@ -109,6 +111,19 @@ class TilemapBuilder extends BaseBuilder {
       throw new Error('Tilemap JSON must include map, layers, and tilesets');
     }
 
+    let compilerReport = null;
+    if (typeof TilemapCompiler !== 'undefined') {
+      const compiled = TilemapCompiler.compile(mapData);
+      mapData = {
+        ...mapData,
+        map: compiled.map,
+        layers: compiled.layers,
+        tilesets: compiled.tilesets,
+        buildProfile: compiled.profile.id,
+      };
+      compilerReport = compiled.report;
+    }
+
     const map = {
       width: this.toU16(mapData.map.width, 'map.width'),
       height: this.toU16(mapData.map.height, 'map.height'),
@@ -149,6 +164,9 @@ class TilemapBuilder extends BaseBuilder {
         const src = layerRaw.data;
         for (let i = 0; i < expectedCells; i++) {
           const value = Number(src[i] || 0);
+          if ((value >>> 0) > 0x1FFFFFFF) {
+            throw new Error(`Tile layer '${layerRaw.name || 'Layer'}' cell ${i} uses Tiled flip/rotation flags, which the current firmware tilemap runtime does not support. Remove the flags or bake explicit atlas variants.`);
+          }
           data[i] = this.toU32(value >>> 0, `layer[${layerRaw.name || '?'}].data[${i}]`);
         }
         const flags = (layerRaw.visible === false ? 0 : 1) | (layerRaw.locked ? 2 : 0);
@@ -165,7 +183,7 @@ class TilemapBuilder extends BaseBuilder {
       throw new Error('Tilemap must contain at least one tile layer with data[]');
     }
 
-    const wangSource = this.collectWangBlocks(mapData.tilesets);
+    const wangSource = this.collectTilesetTerrainMetadata(mapData.tilesets);
 
     return {
       map,
@@ -174,6 +192,8 @@ class TilemapBuilder extends BaseBuilder {
       layers,
       strings,
       wangSource,
+      buildProfile: mapData.buildProfile || 'firmware-static',
+      compilerReport,
     };
   }
 
@@ -181,11 +201,28 @@ class TilemapBuilder extends BaseBuilder {
     const firstGid = this.toU32(Number(tsRaw.firstGid || 0), 'tileset.firstGid');
     const tileWidth = this.toU16(Number(tsRaw.tileWidth || tsRaw.tilewidth || 16), 'tileset.tileWidth');
     const tileHeight = this.toU16(Number(tsRaw.tileHeight || tsRaw.tileheight || 16), 'tileset.tileHeight');
-    const columns = this.toU16(Number(tsRaw.columns || 0), 'tileset.columns');
-    const tileCount = this.toU16(Number(tsRaw.tileCount || tsRaw.tilecount || 0), 'tileset.tileCount');
+    let columns = Number(tsRaw.columns || 0);
+    let tileCount = Number(tsRaw.tileCount || tsRaw.tilecount || 0);
     const spacing = this.toU8(Number(tsRaw.spacing || 0), 'tileset.spacing');
     const margin = this.toU8(Number(tsRaw.margin || 0), 'tileset.margin');
     const name = String(tsRaw.name || 'tileset');
+    const imageWidth = Number(tsRaw.image?.width || 0);
+    const sourceImageHeight = Number(tsRaw.image?.height || 0);
+    if (columns <= 0 && imageWidth > 0 && tileWidth > 0) {
+      columns = Math.floor((imageWidth - margin * 2 + spacing) / (tileWidth + spacing));
+    }
+    if (tileCount <= 0 && columns > 0 && sourceImageHeight > 0 && tileHeight > 0) {
+      const rows = Math.floor((sourceImageHeight - margin * 2 + spacing) / (tileHeight + spacing));
+      tileCount = rows * columns;
+    }
+    columns = this.toU16(columns, 'tileset.columns');
+    tileCount = this.toU16(tileCount, 'tileset.tileCount');
+    if (columns <= 0) {
+      throw new Error(`Tileset '${name}' must declare a positive columns value or image dimensions`);
+    }
+    if (tileCount <= 0) {
+      throw new Error(`Tileset '${name}' must declare a positive tileCount value or image dimensions`);
+    }
     const rows = columns > 0 ? Math.ceil(tileCount / columns) : 0;
     const imageHeight = rows * tileHeight + Math.max(0, rows - 1) * spacing + margin * 2;
 
@@ -248,14 +285,27 @@ class TilemapBuilder extends BaseBuilder {
     return '';
   }
 
-  collectWangBlocks(tilesets) {
+  collectTilesetTerrainMetadata(tilesets) {
     const payload = [];
     for (const ts of tilesets || []) {
-      if (!Array.isArray(ts?.retroWangBlocks) || ts.retroWangBlocks.length === 0) continue;
-      payload.push({
+      const wangsets = Array.isArray(ts?.wangsets)
+        ? ts.wangsets.map((wangset) => ({
+            ...wangset,
+            tiles: wangset?.tiles ? { ...wangset.tiles } : {},
+            colors: Array.isArray(wangset?.colors) ? wangset.colors.map(color => ({ ...color })) : [],
+          }))
+        : [];
+      const blocks = Array.isArray(ts?.retroWangBlocks) ? ts.retroWangBlocks : [];
+      const tiles = ts?.tiles && typeof ts.tiles === 'object' ? { ...ts.tiles } : {};
+      const hasAnimations = Object.values(tiles).some(tile => Array.isArray(tile?.animation) && tile.animation.length > 0);
+      if (wangsets.length === 0 && blocks.length === 0 && !hasAnimations) continue;
+      const entry = {
         firstGid: Number(ts.firstGid || 0),
-        blocks: ts.retroWangBlocks,
-      });
+      };
+      if (blocks.length > 0) entry.blocks = blocks;
+      if (wangsets.length > 0) entry.wangsets = wangsets;
+      if (hasAnimations) entry.tiles = tiles;
+      payload.push(entry);
     }
     return payload.length > 0 ? payload : null;
   }

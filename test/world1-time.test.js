@@ -6,8 +6,9 @@ const { spawnSync } = require('node:child_process');
 const { loadStudioScripts } = require('../scripts/cli/headless-studio');
 
 const RETROSTUDIO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(RETROSTUDIO_ROOT, '../../..');
 const CLI_PATH = path.join(RETROSTUDIO_ROOT, 'scripts', 'cli', 'build-project.js');
-const WORLD1_DIR = path.join(__dirname, 'World1Time');
+const WORLD1_DIR = path.join(REPO_ROOT, 'lua', 'watchfaces', 'World1Time');
 const PROJECT_DIR = path.join(WORLD1_DIR, 'World1Time');
 const CHECKED_IN_RWA_PATH = path.join(WORLD1_DIR, 'runtime', 'World1Time.rwa');
 const CHECKED_IN_RWP_PATH = path.join(WORLD1_DIR, 'World1Time.rwp');

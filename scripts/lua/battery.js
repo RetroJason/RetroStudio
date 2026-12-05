@@ -12,6 +12,8 @@ class LuaBatteryExtensions extends BaseLuaExtension {
       plugged_in: false,
       battery_voltage_mv: 4200,
       charger_state: 'off',
+      charging: false,
+      external_stat_charging: false,
       battery_percent: 100,
       charger_main_fsm: 'charger_disabled',
       charger_main_fsm_raw: 0,

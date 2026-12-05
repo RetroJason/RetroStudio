@@ -22,6 +22,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 /* ══════════════════════════════════════════════════════════════════════
    Harness
@@ -237,6 +238,8 @@ function makeInput() {
     held: 0,
     pressed: 0,
     released: 0,
+    touch: { down: false, x: 0, y: 0 },
+    getTouch() { return this.touch; },
     getKeysHeld() { return this.held; },
     getKeysPressed() { return this.pressed; },
     getKeysReleased() { return this.released; },
@@ -457,14 +460,52 @@ test('Battery: GetChargeState returns the full firmware charge-state table', () 
     'charger_nok_irq_status',
     'charger_ok_irq_status',
     'charger_state',
+    'charging',
+    'external_stat_charging',
     'plugged_in',
   ]);
   assert.strictEqual(typeof state.plugged_in, 'boolean');
+  assert.strictEqual(typeof state.charging, 'boolean');
+  assert.strictEqual(typeof state.external_stat_charging, 'boolean');
   assert.strictEqual(typeof state.battery_percent, 'number');
   assert.strictEqual(typeof state.charger_state, 'string');
 });
 
 /* ── Input ──────────────────────────────────────────────────────────── */
+
+test('Input: touch returns firmware-ordered down and display coordinates', () => {
+  const { input, inputManager } = makeInput();
+  inputManager.touch = { down: true, x: 224, y: 184 };
+  assert.deepStrictEqual(input.GetTouch(), [true, 224, 184]);
+  inputManager.touch.down = false;
+  assert.deepStrictEqual(input.GetTouch(), [false, 224, 184]);
+});
+
+test('Input: canvas pointer coordinates scale to display pixels and quick taps survive a frame', () => {
+  const source = fs.readFileSync(repoPath('..', 'input', 'game-input-manager.js'), 'utf8')
+    .replace('export default GameInputManager;', '');
+  const context = { window: {}, document: {}, console: { log() {} } };
+  vm.runInNewContext(source, context);
+  const manager = new context.window.GameInputManager();
+  const canvas = {
+    width: 448, height: 368,
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 224, height: 184 }),
+    focus() { context.document.activeElement = this; },
+    setPointerCapture() {},
+  };
+  manager.gameCanvas = canvas;
+  const event = { pointerId: 7, pointerType: 'mouse', button: 0, clientX: 122, clientY: 112, preventDefault() {} };
+  manager.handlePointerDown(event);
+  assert.deepStrictEqual({ ...manager.getTouch() }, { down: true, x: 224, y: 184 });
+  manager.handlePointerMove({ ...event, pointerId: 8, clientX: 10 });
+  assert.strictEqual(manager.getTouch().x, 224);
+  manager.handlePointerUp({ ...event, clientX: 1000, clientY: -10 });
+  assert.deepStrictEqual({ ...manager.getTouch() }, { down: true, x: 447, y: 0 });
+  manager.endFrame();
+  assert.deepStrictEqual({ ...manager.getTouch() }, { down: false, x: 447, y: 0 });
+  manager.handlePointerDown({ ...event, button: 2 });
+  assert.strictEqual(manager.getTouch().down, false);
+});
 
 test('Input: bitfield getters report the raw masks', () => {
   const { input, inputManager } = makeInput();

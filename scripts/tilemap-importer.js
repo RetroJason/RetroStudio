@@ -98,8 +98,19 @@ class TMXImporter {
         tileCount: parseInt(tsEl.getAttribute('tilecount') || 0),
         columns: parseInt(tsEl.getAttribute('columns') || 0),
         spacing: parseInt(tsEl.getAttribute('spacing') || 0),
-        margin: parseInt(tsEl.getAttribute('margin') || 0)
+        margin: parseInt(tsEl.getAttribute('margin') || 0),
+        class: tsEl.getAttribute('class') || tsEl.getAttribute('type') || null,
       };
+
+      const transformationsEl = tsEl.querySelector('transformations');
+      if (transformationsEl) {
+        tileset.transformations = {
+          hflip: transformationsEl.getAttribute('hflip') !== '0',
+          vflip: transformationsEl.getAttribute('vflip') !== '0',
+          rotate: transformationsEl.getAttribute('rotate') !== '0',
+          preferUntransformed: transformationsEl.getAttribute('preferuntransformed') !== '0',
+        };
+      }
       
       // External tileset reference (separate .tsx file)
       const source = tsEl.getAttribute('source');
@@ -146,10 +157,17 @@ class TMXImporter {
         const animationEl = tileEl.querySelector('animation');
         if (!animationEl && !editorAnimationMeta) return;
 
-        const frames = animationEl ? Array.from(animationEl.querySelectorAll('frame')).map((frameEl) => ({
-          tileId: parseInt(frameEl.getAttribute('tileid'), 10),
-          duration: Math.max(1, parseInt(frameEl.getAttribute('duration'), 10) || 0)
-        })).filter((frame) => Number.isInteger(frame.tileId) && frame.tileId >= 0) : [];
+        const frames = animationEl ? Array.from(animationEl.querySelectorAll('frame')).map((frameEl) => {
+          const frameTileId = Number.parseInt(frameEl.getAttribute('tileid'), 10);
+          const duration = Number.parseInt(frameEl.getAttribute('duration'), 10);
+          if (!Number.isInteger(frameTileId) || frameTileId < 0) {
+            throw new Error(`Tile ${tileId} animation has an invalid tileid`);
+          }
+          if (!Number.isInteger(duration) || duration <= 0) {
+            throw new Error(`Tile ${tileId} animation has a nonpositive or missing duration`);
+          }
+          return { tileId: frameTileId, duration };
+        }) : [];
 
         const tileInfo = {};
         if (frames.length > 0) tileInfo.animation = frames;
@@ -171,6 +189,7 @@ class TMXImporter {
         wangsetEls.forEach(wsEl => {
           const wangset = {
             name: wsEl.getAttribute('name') || 'Terrain',
+            class: wsEl.getAttribute('class') || null,
             type: wsEl.getAttribute('type') || 'corner', // 'corner' | 'edge' | 'mixed'
             tile: parseInt(wsEl.getAttribute('tile') || -1, 10), // representative tile local id
             colors: [],   // [{name, color, tile}]  index 0 = unused (empty)
@@ -183,17 +202,25 @@ class TMXImporter {
           wsEl.querySelectorAll('wangcolor').forEach(wcEl => {
             wangset.colors.push({
               name: wcEl.getAttribute('name') || '',
+              class: wcEl.getAttribute('class') || null,
               color: wcEl.getAttribute('color') || '#888888',
-              tile: parseInt(wcEl.getAttribute('tile') || -1, 10)
+              tile: parseInt(wcEl.getAttribute('tile') || -1, 10),
+              probability: Number.isFinite(Number(wcEl.getAttribute('probability')))
+                ? Number(wcEl.getAttribute('probability'))
+                : 1,
             });
           });
 
           wsEl.querySelectorAll('wangtile').forEach(wtEl => {
             const localId = parseInt(wtEl.getAttribute('tileid'), 10);
             const raw = (wtEl.getAttribute('wangid') || '').split(',').map(v => parseInt(v.trim(), 10));
-            if (!Number.isNaN(localId) && raw.length === 8) {
-              wangset.tiles[localId] = raw;
+            if (!Number.isInteger(localId) || localId < 0) {
+              throw new Error('Wang tile has an invalid tileid');
             }
+            if (raw.length !== 8 || raw.some(value => !Number.isInteger(value) || value < 0)) {
+              throw new Error(`Wang tile ${localId} has an invalid wangid`);
+            }
+            wangset.tiles[localId] = raw;
           });
 
           tileset.wangsets.push(wangset);
